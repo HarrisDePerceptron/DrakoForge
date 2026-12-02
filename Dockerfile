@@ -40,7 +40,13 @@ RUN curl -fsSL -o /tmp/xmake.tar.gz \
 ENV XMAKE_ROOT=y XMAKE_COLORTERM=nocolor
 WORKDIR /work
 
-FROM toolchain AS development
+FROM toolchain AS database-toolchain
+# The GCC base image ships libpq. Xmake supplies it for PostgreSQL builds.
+ARG ENABLE_POSTGRESQL=n
+RUN apt-get purge -y libpq-dev libpq5 && ! command -v pg_config
+
+FROM database-toolchain AS development
+ENV DRAKOFORGE_DEV_POSTGRESQL=$ENABLE_POSTGRESQL
 ARG DEV_UID=1000
 ARG DEV_GID=1000
 COPY --from=node-tools /usr/local/bin/node /usr/local/bin/node
@@ -57,9 +63,9 @@ ENV HOME=/dev-home XMAKE_ROOT=n
 USER ${DEV_UID}:${DEV_GID}
 ENTRYPOINT ["node", "/usr/local/lib/drakoforge/dev.mjs"]
 
-FROM toolchain AS dependencies
+FROM database-toolchain AS dependencies
 COPY xmake.lua xmake-requires.lock ./
-RUN xmake f -y -m release --toolchain=gcc
+RUN xmake f -y -m release --toolchain=gcc --postgresql="$ENABLE_POSTGRESQL"
 
 # Export this target to refresh a platform lock without compiling the app.
 FROM scratch AS dependency-lock
@@ -74,20 +80,44 @@ COPY scripts/build_docs.mjs ./scripts/build_docs.mjs
 COPY src ./src
 COPY views ./views
 RUN xmake build -j2 app_server \
-    && install -Dm755 -s build/linux/*/release/app_server /out/app_server \
+    && if [ "$ENABLE_POSTGRESQL" = y ]; then \
+        xmake install -o /out --bindir=. --headers=n app_server \
+        && strip /out/app_server; \
+    else \
+        install -Dm755 -s build/linux/*/release/app_server /out/app_server; \
+    fi \
     && install -Dm644 "$(g++ -print-file-name=libstdc++.so.6)" /out/lib/libstdc++.so.6 \
     && strip --strip-unneeded /out/lib/libstdc++.so.6
 
-FROM build AS test
+FROM build AS test-sqlite
 COPY tests ./tests
 RUN xmake build -j2 app_tests \
     && xmake build -j2 app_e2e_tests \
     && xmake test --output-on-failure
 
+FROM test-sqlite AS test
+RUN test "$ENABLE_POSTGRESQL" = y
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql \
+    && rm -rf /var/lib/apt/lists/*
+RUN pg_ctlcluster 17 main start \
+    && runuser -u postgres -- createuser --createrole root \
+    && runuser -u postgres -- createdb --owner=root drakoforge_test \
+    && runuser -u postgres -- createdb --owner=root drakoforge_e2e_test \
+    && TEST_POSTGRES_CONNECTION='host=/var/run/postgresql dbname=drakoforge_test user=root' \
+       build/linux/*/release/app_tests \
+    && TEST_POSTGRES_CONNECTION='host=/var/run/postgresql dbname=drakoforge_e2e_test user=root' \
+       build/linux/*/release/app_e2e_tests \
+    && pg_ctlcluster 17 main stop
+
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+ARG ENABLE_POSTGRESQL=n
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         busybox ca-certificates libbrotli1 libsqlite3-0 libuuid1 zlib1g \
+    && if [ "$ENABLE_POSTGRESQL" = y ]; then \
+        apt-get install -y --no-install-recommends libgssapi-krb5-2 libldap2; \
+    fi \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 10001 -g 10001 /opt/app/.local /opt/app/public/uploads \
     && printf '{"server":{"bind_address":"0.0.0.0"}}\n' > /opt/app/config.json

@@ -45,7 +45,8 @@ E2E tests for real app workflows. [Software Engineering at Google](https://absei
 
 | Location | What to test there |
 | --- | --- |
-| `tests/*_tests.cpp` | Business rules, database behavior, and framework contracts. The synthetic widget routes exercise generic CRUD independently of app features. |
+| `tests/app/` | Application configuration, demo accounts, and service behavior. |
+| `tests/framework/` | Framework contracts, including DAO and database adapter behavior, configuration, workers, JWT, uploads, HTTP routing, and generic CRUD through synthetic widget routes. |
 | `tests/e2e/` | Real endpoints through `serve()`. For example, sign in, create a todo list, and read it back. |
 | `tests/support/` | Shared fixtures and helpers, including the widget model, HTTP clients, and test password hasher. |
 | `scripts/smoke_container.sh` | The packaged app, its static assets, and persistence after container recreation. |

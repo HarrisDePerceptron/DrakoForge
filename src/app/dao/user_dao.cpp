@@ -1,4 +1,5 @@
 #include "user_dao.h"
+#include "search_sql.h"
 
 #include <glaze/glaze.hpp>
 
@@ -21,11 +22,13 @@ UserDao::find_by_username(std::string username) const& {
 drogon::Task<std::vector<UserMatch>> UserDao::search(std::string query) const& {
     const auto rows = co_await execute_sql(
         "SELECT id, username FROM users WHERE deleted_at IS NULL AND "
-        "instr(lower(username), lower(?1)) > 0 "
-        "ORDER BY CASE WHEN lower(username) = lower(?1) THEN 0 "
-        "WHEN instr(lower(username), lower(?1)) = 1 THEN 1 ELSE 2 END, "
-        "lower(username), id LIMIT 5",
-        std::move(query));
+        "lower(username) LIKE lower(" +
+            this->parameter(2) +
+            ") ESCAPE '!' "
+            "ORDER BY " +
+            search_sql::ranking("username", this->parameter(1)) +
+            ", lower(username), id LIMIT 5",
+        query, search_sql::literal_pattern(query));
     std::vector<UserMatch> result;
     for (const auto& row : rows) {
         result.push_back({row[0].as<std::int64_t>(), row[1].as<std::string>()});

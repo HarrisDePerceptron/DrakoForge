@@ -64,6 +64,9 @@ using DatabaseBackendPtr = std::shared_ptr<DatabaseBackend>;
 drogon::Task<DatabaseBackendPtr>
 open_sqlite_database(std::filesystem::path path);
 
+drogon::Task<DatabaseBackendPtr>
+open_postgres_database(std::string connection_info);
+
 namespace detail {
 
 std::string quote_identifier(std::string_view identifier);
@@ -88,11 +91,43 @@ drogon::Task<drogon::orm::Result> await_query(Awaiter query) {
     co_return std::move(*result);
 }
 
+// Text-format integral parameters let PostgreSQL infer the target width
+// from the expression, instead of requiring the binder's binary width.
+template <typename T>
+void bind_argument(drogon::orm::internal::SqlBinder& binder,
+                   drogon::orm::ClientType client_type, const T& value) {
+    using Scalar = typename Nullable<T>::Type;
+    if constexpr (std::integral<Scalar>) {
+        if (client_type == drogon::orm::ClientType::PostgreSQL) {
+            const auto bind_scalar = [&](Scalar scalar) {
+                if constexpr (std::same_as<Scalar, bool>)
+                    binder << std::string(scalar ? "true" : "false");
+                else
+                    binder << std::to_string(scalar);
+            };
+            if constexpr (std::same_as<T, Scalar>) {
+                bind_scalar(value);
+            } else if (value) {
+                bind_scalar(*value);
+            } else {
+                binder << nullptr;
+            }
+            return;
+        }
+    }
+    binder << value;
+}
+
 template <typename... Args>
 drogon::Task<drogon::orm::Result>
 execute_on(const drogon::orm::DbClientPtr& client, std::string sql,
            Args... args) {
-    co_return co_await await_query(client->execSqlCoro(sql, args...));
+    if (client->type() != drogon::orm::ClientType::PostgreSQL)
+        co_return co_await await_query(client->execSqlCoro(sql, args...));
+    auto binder = *client << sql;
+    (bind_argument(binder, client->type(), args), ...);
+    co_return co_await await_query(
+        drogon::orm::internal::SqlAwaiter(std::move(binder)));
 }
 
 inline drogon::Task<drogon::orm::Result>
@@ -100,7 +135,11 @@ execute_bound_on(const drogon::orm::DbClientPtr& client, std::string sql,
                  std::vector<QueryValue> values) {
     auto binder = *client << sql;
     for (const auto& value : values) {
-        std::visit([&](const auto& argument) { binder << argument; }, value);
+        std::visit(
+            [&](const auto& argument) {
+                bind_argument(binder, client->type(), argument);
+            },
+            value);
     }
     co_return co_await await_query(
         drogon::orm::internal::SqlAwaiter(std::move(binder)));

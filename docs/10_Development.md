@@ -110,19 +110,42 @@ run the Compose smoke test against the local runtime image. The smoke test
 uses `curl`, `jq`, and `openssl`.
 
 ```sh
-docker buildx build --target test --output type=cacheonly .
+docker buildx build --target test-sqlite --output type=cacheonly .
 APP_IMAGE=drakoforge:local docker compose build
 APP_IMAGE=drakoforge:local bash scripts/smoke_container.sh
 ```
 
 When changing C++ dependencies, regenerate the Xmake lock on both Linux
-architectures. Run the following from a native runner for each platform, using
-the updated lock from the first run as input to the second. Commit the result
-with the dependency changes.
+architectures. On each native runner, export the SQLite-only and PostgreSQL
+locks into separate directories, then merge the entries for that platform into
+`xmake-requires.lock`. Keep both Drogon configuration keys and the `libpq`
+dependency entries.
 
 ```sh
-lock_output=$(mktemp -d)
-docker buildx build --target dependency-lock --output "type=local,dest=$lock_output" .
-cp "$lock_output/xmake-requires.lock" xmake-requires.lock
-rm -r "$lock_output"
+sqlite_lock=$(mktemp -d)
+postgres_lock=$(mktemp -d)
+docker buildx build --target dependency-lock --output "type=local,dest=$sqlite_lock" .
+docker buildx build --build-arg ENABLE_POSTGRESQL=y --target dependency-lock \
+  --output "type=local,dest=$postgres_lock" .
 ```
+
+## PostgreSQL integration tests
+
+Configure with `xmake f --postgresql=y` to have Xmake build the `libpq` client
+library. Integration tests also need a running PostgreSQL server. For a local
+Compose image, set `ENABLE_POSTGRESQL=y` when building. The published runtime
+image uses SQLite.
+
+```sh
+docker buildx build --build-arg ENABLE_POSTGRESQL=y --target test \
+  --no-cache-filter test --output type=cacheonly .
+```
+
+Use a disposable PostgreSQL 14 or newer database. Set
+`TEST_POSTGRES_CONNECTION` when running `xmake run app_tests` to exercise the
+shared DAO and CRUD cases against PostgreSQL. The test runner creates isolated
+schemas in that database. Set `TEST_POSTGRES_CONNECTION` when running
+`xmake run app_e2e_tests` against a separate empty database or schema. Drop the
+disposable databases after testing. The container test stage runs both
+backends. For the restricted-role regression test, use a disposable
+PostgreSQL test user with `CREATEROLE`. CI tests PostgreSQL 14 and 17.

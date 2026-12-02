@@ -48,12 +48,21 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=drakoforge-${{ matrix.arch }}
           cache-to: type=gha,scope=drakoforge-${{ matrix.arch }},mode=max,ignore-error=true
-      - name: Run Catch2
+      - name: Test SQLite-only build
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          platform: linux/${{ matrix.arch }}
+          target: test-sqlite
+          outputs: type=cacheonly
+          no-cache-filters: test-sqlite
+      - name: Test PostgreSQL-enabled build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
           platform: linux/${{ matrix.arch }}
           target: test
+          build-args: ENABLE_POSTGRESQL=y
           outputs: type=cacheonly
           no-cache-filters: test
       - name: Check runtime size and smoke test Compose
@@ -80,10 +89,50 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  postgres-minimum:
+    name: Test PostgreSQL 14
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_USER: drakoforge
+          POSTGRES_PASSWORD: integration-test
+          POSTGRES_DB: drakoforge_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U drakoforge -d drakoforge_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build and test the PostgreSQL-enabled container
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          target: test-sqlite
+          build-args: ENABLE_POSTGRESQL=y
+          load: true
+          tags: drakoforge:postgres14-test
+          cache-from: type=gha,scope=drakoforge-postgres14
+          cache-to: type=gha,scope=drakoforge-postgres14,mode=max,ignore-error=true
+      - name: Run both suites against PostgreSQL 14
+        env:
+          POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          export TEST_POSTGRES_CONNECTION="host=127.0.0.1 port=$POSTGRES_PORT dbname=drakoforge_test user=drakoforge password=integration-test"
+          docker run --rm --network host -e TEST_POSTGRES_CONNECTION drakoforge:postgres14-test xmake test --output-on-failure
+
   publish:
     name: Publish to GitHub Container Registry
     if: github.event_name == 'push'
-    needs: verify
+    needs: [verify, postgres-minimum]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

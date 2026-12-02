@@ -129,3 +129,29 @@ value with `openssl rand -hex 32`. Keep secrets out of `config.json`. See
 
 The C++ namespace is a build setting. It defaults to `App` and can be changed
 with `xmake f --app_namespace=MyApp`.
+
+## PostgreSQL
+
+PostgreSQL is experimental and requires a build configured with
+`xmake f --postgresql=y`. The application uses SQLite by default. To start
+with PostgreSQL, provision
+a separate database and set `APP_POSTGRES_CONNECTION` in the environment or
+ignored `.env` file. Use PostgreSQL keyword/value connection settings, such
+as `host=127.0.0.1 port=5432 dbname=drakoforge user=drakoforge`. The database
+role that initializes or upgrades the schema needs DDL privileges. Once
+the schema matches, a serving role can reopen it with schema usage and the
+normal table and sequence permissions. Keep passwords
+out of tracked files. The adapter initializes tables during startup.
+Existing SQLite data stays in the SQLite database.
+
+Drogon 1.9.14 supplies PostgreSQL SQLSTATE for server-reported query errors.
+The HTTP layer returns `409 Conflict` for integrity constraint violations
+using SQLSTATE class `23`. This classification works across server locales.
+
+The released Drogon transaction API reserves a session, but a statement error
+rolls back the whole transaction before the adapter can recover to a
+savepoint. The experimental adapter still uses a shared reconnecting
+client for manual transaction control. Production support requires
+session isolation with savepoint recovery and driver
+logs that omit query values. A lost commit acknowledgement can leave the
+transaction outcome uncertain.

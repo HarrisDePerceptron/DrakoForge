@@ -1,3 +1,4 @@
+#include "database_fixture.h"
 #include "http_fixture.h"
 
 #include "app/dao/records/user_records.h"
@@ -225,7 +226,7 @@ using StaticFullRoot =
 static_assert(!CanMergeRoutes<StaticPrefixRoot, StaticFullRoot>);
 
 std::shared_ptr<WidgetService> make_widget_service() {
-    auto database = drogon::sync_wait(open_sqlite_database(":memory:"));
+    auto database = test_support::open_fixture_database();
     return std::make_shared<WidgetService>(
         drogon::sync_wait(WidgetDao::init(database)));
 }
@@ -297,7 +298,7 @@ class FixtureServer {
     void mount_routes(drogon::HttpAppFramework& server) {
         if (sodium_init() < 0)
             throw std::runtime_error("Could not initialize libsodium");
-        auto database = drogon::sync_wait(open_sqlite_database(":memory:"));
+        auto database = test_support::open_fixture_database();
         runtime_ = std::make_shared<ServerRuntime>(
             server, ResolvedServerConfig{.public_url_prefix = "/public/"},
             Logger(LogLevel::error),

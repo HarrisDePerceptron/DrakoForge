@@ -94,8 +94,10 @@ The response includes these fields along with paging and request metadata.
 ### Native
 
 Install Xmake, a C++26 toolchain with `std::println` support, `clang-format`
-(or Xcode's formatter on macOS), and Node.js with npm. The first build needs
-network access or cached dependencies.
+(or Xcode's formatter on macOS), and Node.js with npm. The default build uses
+SQLite. See the [experimental PostgreSQL build instructions](docs/10_Development.md#postgresql-integration-tests)
+for the opt-in configuration. The first build needs network access or cached
+dependencies.
 
 ```sh
 npm ci
@@ -126,8 +128,9 @@ Both development setups use `test_user` / `test_password` for the local demo.
 Run both Catch2 suites with `xmake test --output-on-failure`. Xmake can run the
 two executables in parallel. Catch2 runs cases in each executable one at a time.
 
-- `app_tests` covers database and service behavior and uses synthetic HTTP
-  routes to test framework routing, CRUD, and middleware.
+- `app_tests` runs application unit and integration tests in `tests/app/` and
+  framework tests in `tests/framework/`. The framework tests use synthetic HTTP
+  routes to exercise routing, CRUD, and middleware.
 - `app_e2e_tests` covers the real app endpoints in `tests/e2e/`. It starts the
   app through `serve()` on the first request. Most authenticated cases share one
   account and login.

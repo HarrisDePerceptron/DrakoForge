@@ -12,6 +12,7 @@ struct Config {
     std::string test_user;
     std::string test_password;
     ServerConfig server;
+    std::string postgres_connection;
 
     void validate() const {
         server.validate();

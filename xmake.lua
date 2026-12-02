@@ -10,7 +10,84 @@ if is_host("macosx") then
 	add_requireconfs("**.m4", { version = ">=1.4.16", override = true })
 end
 
-add_requires("drogon v1.9.12", { configs = { cpp20 = true, sqlite3 = true } })
+option("postgresql")
+set_default(false)
+set_showmenu(true)
+set_description("Enable the experimental PostgreSQL adapter")
+option_end()
+
+-- The upstream Xmake recipe does not include v1.9.14 yet.
+package("drogon")
+add_urls("https://github.com/drogonframework/drogon/archive/refs/tags/$(version).tar.gz")
+add_versions("v1.9.14", "3831bfae74eb6b47965a424e5c9d593d5efa31e9f7e6a5e02d4754039facff5e")
+add_configs("cpp20", {default = true, type = "boolean"})
+add_configs("sqlite3", {default = true, type = "boolean"})
+add_configs("libpq", {default = false, type = "boolean"})
+add_deps("cmake", "trantor", "jsoncpp", "brotli", "zlib", "openssl", "sqlite3")
+if not is_plat("windows", "mingw", "msys") then
+	add_deps("libuuid")
+end
+if is_plat("windows", "mingw") then
+	add_syslinks("ws2_32", "rpcrt4", "crypt32", "advapi32", "iphlpapi")
+elseif is_plat("linux", "bsd") then
+	add_syslinks("pthread", "dl")
+end
+on_load(function(pkg)
+	if pkg:config("libpq") then
+		pkg:add("deps", "libpq 18.4", {system = false, configs = {shared = true}})
+	end
+end)
+on_install(function(pkg)
+	local shared = pkg:config("shared") and "ON" or "OFF"
+	local configs = {
+		"-DUSE_SUBMODULE=OFF",
+		"-DBUILD_CTL=" .. (pkg:is_cross() and "OFF" or "ON"),
+		"-DBUILD_EXAMPLES=OFF",
+		"-DBUILD_TESTING=OFF",
+		"-DBUILD_SHARED_LIBS=" .. shared,
+		"-DBUILD_DROGON_SHARED=" .. shared,
+		"-DBUILD_MYSQL=OFF",
+		"-DBUILD_REDIS=OFF",
+		"-DBUILD_YAML_CONFIG=OFF",
+		"-DBUILD_SQLITE=" .. (pkg:config("sqlite3") and "ON" or "OFF"),
+		"-DBUILD_POSTGRESQL=" .. (pkg:config("libpq") and "ON" or "OFF"),
+		-- The locked JsonCpp exports JsonCpp::JsonCpp. Use Drogon's module
+		-- discovery because its config path expects different target names.
+		"-DCMAKE_DISABLE_FIND_PACKAGE_jsoncpp=ON",
+		"-DCMAKE_CXX_STANDARD=" .. (pkg:config("cpp20") and "20" or "17")
+	}
+	if pkg:config("libpq") then
+		import("lib.detect.find_library")
+		import("lib.detect.find_path")
+
+		local pg = assert(pkg:dep("libpq"):fetch(), "Xmake libpq package is unavailable")
+		local include_dir = assert(find_path("libpq-fe.h", table.join(pg.includedirs or {}, pg.sysincludedirs or {})),
+			"Xmake libpq package is missing libpq-fe.h")
+		local library = assert(find_library(pg.links, pg.linkdirs, {
+			plat = pkg:plat(),
+			kind = pkg:is_plat("windows") and "static" or "shared"
+		}), "Xmake libpq package is missing its link library")
+		table.insert(configs, "-DPostgreSQL_INCLUDE_DIR=" .. include_dir)
+		table.insert(configs, "-DPostgreSQL_LIBRARY=" .. path.join(library.linkdir, library.filename))
+	end
+	local openssl = pkg:dep("openssl")
+	if not openssl:is_system() then
+		table.insert(configs, "-DOPENSSL_ROOT_DIR=" .. openssl:installdir())
+	end
+	import("package.tools.cmake").install(pkg, configs, {cxflags = "-DMICRO_SECONDS_PRE_SEC=1000000"})
+end)
+on_test(function(pkg)
+	assert(pkg:has_cxxfuncs("drogon::getVersion()", {
+		configs = {languages = "c++17"}, includes = "drogon/drogon.h"
+	}))
+end)
+package_end()
+
+local drogon_configs = {cpp20 = true, sqlite3 = true}
+if has_config("postgresql") then
+	drogon_configs.libpq = true
+end
+add_requires("drogon v1.9.14", { configs = drogon_configs, system = false })
 add_requires("glaze v7.0.2", "jwt-cpp 0.7.2")
 add_requires("magic_enum v0.9.8")
 add_requires("libsodium", "catch2 3.x")
@@ -91,6 +168,9 @@ add_deps("format_cpp")
 add_options("app_namespace")
 add_defines("APP_NAMESPACE=$(app_namespace)", { public = true })
 add_files("src/framework/**.cpp")
+if has_config("postgresql") then
+	add_defines("DRAKOFORGE_POSTGRESQL", {public = true})
+end
 add_includedirs("src", { public = true })
 add_packages("drogon", "glaze", "jwt-cpp", "libsodium", "magic_enum", { public = true })
 
@@ -166,7 +246,7 @@ set_rundir("$(projectdir)")
 target("app_tests")
 set_kind("binary")
 set_default(false)
-add_files("tests/*.cpp", "tests/support/http_fixture.cpp")
+add_files("tests/app/*_tests.cpp", "tests/framework/*_tests.cpp", "tests/support/http_fixture.cpp")
 add_includedirs("tests")
 add_deps("app_core", "format_cpp")
 add_packages("catch2", { components = { "main", "lib" } })

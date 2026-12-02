@@ -87,10 +87,17 @@ class TestApp {
 
         // This executable owns its configuration and temporary filesystem.
         for (const auto* name :
-             {"APP_SERVER", "APP_TEST_USER", "APP_TEST_PASSWORD"}) {
+             {"APP_SERVER", "APP_TEST_USER", "APP_TEST_PASSWORD",
+              "APP_POSTGRES_CONNECTION"}) {
             if (unsetenv(name) != 0)
                 throw std::runtime_error(
                     "Could not clear E2E environment overrides");
+        }
+        if (const auto* connection = std::getenv("TEST_POSTGRES_CONNECTION");
+            connection && *connection &&
+            setenv("APP_POSTGRES_CONNECTION", connection, 1) != 0) {
+            throw std::runtime_error(
+                "Could not set the E2E database connection");
         }
         if (setenv("APP_JWT_SECRET", std::string(64, '1').c_str(), 1) != 0)
             throw std::runtime_error("Could not set the E2E signing key");
@@ -135,6 +142,13 @@ class TestApp {
     }
 
     drogon::HttpClient& client() const { return *client_; }
+
+    drogon::Task<DatabaseBackendPtr> database() const {
+        if (const auto* connection = std::getenv("APP_POSTGRES_CONNECTION");
+            connection && *connection)
+            co_return co_await open_postgres_database(connection);
+        co_return co_await open_sqlite_database(this->database_path());
+    }
 
     fs::path database_path() const {
         const ServerConfig defaults;
@@ -252,7 +266,7 @@ E2eFixtureAccount e2e_seed_account(std::string username) {
     const auto create = [&]() -> drogon::Task<UserRecord::Id> {
         auto& app = running_app();
         co_await drogon::switchThreadCoro(app.client().getLoop());
-        auto database = co_await open_sqlite_database(app.database_path());
+        auto database = co_await app.database();
         auto users = co_await UserDao::init(database);
         Workers workers(1, 1);
         auto hasher = test_password_hasher(workers);
@@ -268,7 +282,7 @@ void e2e_set_roles(UserRecord::Id id, std::vector<Role> roles) {
     const auto update = [&]() -> drogon::Task<bool> {
         auto& app = running_app();
         co_await drogon::switchThreadCoro(app.client().getLoop());
-        auto database = co_await open_sqlite_database(app.database_path());
+        auto database = co_await app.database();
         auto users = co_await UserDao::init(database);
         co_return co_await users.set_roles(id, std::move(roles));
     };

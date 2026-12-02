@@ -104,7 +104,10 @@ async function rebuild() {
 
     const config = fingerprint(xmake_inputs, true);
     if (configured !== config) {
-        await run('xmake', ['f', '-y', '-m', 'debug', '--toolchain=gcc']);
+        await run('xmake', [
+            'f', '-y', '-m', 'debug', '--toolchain=gcc',
+            `--postgresql=${process.env.DRAKOFORGE_DEV_POSTGRESQL ?? 'n'}`,
+        ]);
         configured = config;
     }
 
