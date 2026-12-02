@@ -385,6 +385,14 @@
             },
             version = "v3.16.1"
         },
+        ["cli11 v2.7.2#3ef3fffc"] = {
+            repo = {
+                branch = "master",
+                commit = "9bf30fdddc25f58bf7c966da383c8659246e0a3d",
+                url = "https://github.com/xmake-io/xmake-repo.git"
+            },
+            version = "v2.7.2"
+        },
         ["cmake#f56260b5"] = {
             repo = {
                 branch = "master",

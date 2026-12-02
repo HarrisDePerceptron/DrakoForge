@@ -178,10 +178,15 @@ void ServerConfig::validate() const {
     parse_log_level(log_level);
 }
 
+ResolvedServerConfig resolve_server_config(const fs::path& root,
+                                           const ServerConfig& config) {
+    config.validate();
+    return resolve_config(root, config);
+}
+
 int run_http_server(drogon::HttpAppFramework& server, const fs::path& root,
                     const ServerConfig& config, const ServerSetup& setup) {
-    config.validate();
-    const auto resolved = resolve_config(root, config);
+    const auto resolved = resolve_server_config(root, config);
     if (sodium_init() < 0)
         throw std::runtime_error("could not initialize libsodium");
 

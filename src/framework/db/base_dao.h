@@ -438,6 +438,7 @@ class BaseDao {
     execute_sql(const DaoTransaction& tx, std::string sql,
                 Args&&... args) const&& = delete;
 
+    static TableSchema describe_table();
     static drogon::Task<Dao> init(DatabaseBackendPtr database);
 
     BaseDao(const BaseDao&) = delete;
@@ -533,10 +534,12 @@ class BaseDao {
     template <std::size_t index>
     using Value = detail::Nullable<typename Traits<index>::Value>;
 
-    template <std::size_t index> void add_field();
+    template <std::size_t index>
+    static void add_field(std::vector<DatabaseColumn>& columns);
 
     template <std::size_t... index>
-    void build_schema(std::index_sequence<index...>);
+    static std::vector<DatabaseColumn>
+        build_schema(std::index_sequence<index...>);
 
     template <bool insert> static void check_id(const Record& record);
 
@@ -706,7 +709,6 @@ class BaseDao {
 
     DatabaseBackendPtr database_;
     std::string table_name_, table_, key_, select_, insert_, update_;
-    std::vector<DatabaseColumn> schema_;
     std::vector<std::string> optional_columns_;
     std::string required_projection_;
 };

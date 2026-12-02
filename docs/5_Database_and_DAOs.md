@@ -46,7 +46,7 @@ Projects get generated IDs. Tasks use an assigned `task_key`. The composite
 constraint lets each project have its own task number `1` and prevents two
 tasks in the same project from sharing a number.
 
-For custom queries, derive from `BaseDao<Record, YourDao>` and privately inherit the base constructor with `using BaseDao::BaseDao`. The inherited `init()` awaits schema setup and returns the concrete DAO.
+For custom queries, derive from `BaseDao<Record, YourDao>` and privately inherit the base constructor with `using BaseDao::BaseDao`. The inherited `init()` validates the live schema and returns the concrete DAO.
 
 ## Field definition reference
 
@@ -112,7 +112,7 @@ transaction or `execute_sql(sql, args...)` for a standalone query.
 
 | Operation | Behavior |
 | --- | --- |
-| `init(database)` | Creates or validates the table and applies supported additive schema upgrades. |
+| `init(database)` | Validates the live table against the record and returns the DAO. |
 | `create(record)` | Inserts a row and returns its primary key. Leave generated IDs empty on insert. |
 | `find().collect()` | Returns `PagedResult<Record>` with `.items`, `.query`, and `.has_more`. Defaults to 100 rows at offset 0. Returns the key and required fields, sorted by newest update when timestamps are enabled and by primary key otherwise. Use `.select<...>()` or `.select_all()` for nullable fields, and `.order_by<Member>(SortDirection::desc)` for descending order. |
 | `find_by_id(id).collect()` | Returns an optional full record. Chain `.with_foreign<Member>(target_dao)` to load selected related records. |
@@ -140,7 +140,7 @@ using the database's lowercase conversion.
 
 ## Declare a unique pair
 
-The `TaskFields` example creates or reuses a unique index on
+The `TaskFields` example declares a unique index on
 `(project_id, number)`. You can also declare `CompositeUnique` on a record
 with a generated ID, such as a membership record with a unique
 `(project_id, user_id)` pair.
@@ -183,3 +183,24 @@ include deleted rows for that query. Foreign targets still use active rows. Use
 `.select<&Record::deleted_at>()` or `.select_all()`
 to read the timestamp in a list query. Deleted rows retain their foreign
 references and unique values until physically removed.
+
+
+## Evolve a schema
+
+Register each managed DAO in `src/app/dao/app_schema.cpp`. Edit the record and
+run `xmake run drakoforge schema generate <name>` from the project root.
+Review and commit both SQL files and the target snapshot together. Generation
+supports new tables and ordinary nullable columns. Use `--manual` for a
+rename, backfill, drop, or constraint change, then fill in both SQL scripts.
+An intentional no-op on one backend uses `SELECT 1;`.
+
+Run `xmake run drakoforge schema check` to compare the records against the
+committed snapshot. Stop the old server before running
+`xmake run drakoforge schema apply`. The CLI applies each migration in a transaction. Ship the migration directory alongside both binaries. Restore a tested
+pre-upgrade backup to roll back a schema change. `Dao::init` validates the
+live table during startup.
+
+For a database created before migration history, run
+`xmake run drakoforge schema baseline` once after backing it up. Baseline
+checks the managed tables against `0001_initial` before recording version 1.
+Run `schema status` to inspect the configured database.

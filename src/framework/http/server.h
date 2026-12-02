@@ -51,6 +51,9 @@ struct ResolvedServerConfig {
     std::size_t worker_queue_capacity = Workers::default_queue_capacity;
 };
 
+ResolvedServerConfig resolve_server_config(const std::filesystem::path& root,
+                                           const ServerConfig& config);
+
 using ServerSetup = std::function<drogon::Task<>(ServerRuntime&)>;
 
 int run_http_server(drogon::HttpAppFramework& server,

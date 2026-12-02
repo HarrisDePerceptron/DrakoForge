@@ -11,14 +11,15 @@
 
 namespace {
 using namespace APP_NAMESPACE;
+using APP_NAMESPACE::test_support::provision_dao;
 using test_support::open_test_database;
 using test_support::run_on_event_loop;
 using test_support::TemporaryDirectory;
 
 TEST_CASE("Base DAO provides asynchronous CRUD and bound SQL", "[users]") {
     TemporaryDirectory temporary;
-    const auto users =
-        drogon::sync_wait(UserDao::init(test_support::open_fixture_database(
+    const auto users = drogon::sync_wait(
+        provision_dao<UserDao>(test_support::open_fixture_database(
             temporary.path() / "crud.sqlite3")));
     CHECK(drogon::sync_wait(users.find().limit(1).collect()).items.empty());
     CHECK_FALSE(drogon::sync_wait(users.find_by_id(99).collect()));
@@ -98,8 +99,8 @@ TEST_CASE(
     "Bulk creation returns keys in input order for generated and explicit IDs",
     "[users]") {
     const auto database = test_support::open_fixture_database(":memory:");
-    const auto users = drogon::sync_wait(UserDao::init(database));
-    const auto indexed = drogon::sync_wait(IndexedDao::init(database));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
+    const auto indexed = drogon::sync_wait(provision_dao<IndexedDao>(database));
     CHECK(run_on_event_loop(users.create_many({})).empty());
     const auto ids = run_on_event_loop(
         users.create_many({{{"alice", "hash"}}, {{"bob", "hash"}}}));
@@ -121,8 +122,8 @@ TEST_CASE(
 TEST_CASE("Bulk updates preserve omitted fields and roll back when a target is "
           "unavailable",
           "[users]") {
-    const auto users = drogon::sync_wait(
-        UserDao::init(test_support::open_fixture_database(":memory:")));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(
+        test_support::open_fixture_database(":memory:")));
     const auto ids = run_on_event_loop(users.create_many(
         {{{"alice", "original", "demo"}}, {{"bob", "original"}}}));
     CHECK(run_on_event_loop(users.update_many({})));
@@ -180,8 +181,8 @@ static_assert(UserConflictTarget<&UserRecord::username>);
 TEST_CASE(
     "Partial updates write only assigned fields and clear nullable values",
     "[users]") {
-    const auto users = drogon::sync_wait(
-        UserDao::init(test_support::open_fixture_database(":memory:")));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(
+        test_support::open_fixture_database(":memory:")));
     const auto id =
         drogon::sync_wait(users.create({{"alice", "original", "demo"}}));
     auto patch = users.update_by_id(id)
@@ -205,8 +206,8 @@ TEST_CASE(
 
 TEST_CASE("Typed conflict writes retain the row key and deletion state",
           "[users]") {
-    const auto users = drogon::sync_wait(
-        UserDao::init(test_support::open_fixture_database(":memory:")));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(
+        test_support::open_fixture_database(":memory:")));
     REQUIRE(drogon::sync_wait(users.insert_if_absent<&UserRecord::username>(
         {{"alice", "hash", "demo"}})));
     CHECK_FALSE(drogon::sync_wait(
@@ -231,8 +232,8 @@ TEST_CASE("Typed conflict writes retain the row key and deletion state",
 
 TEST_CASE("Bulk deletion counts changed IDs once in hard and soft modes",
           "[users]") {
-    const auto users = drogon::sync_wait(
-        UserDao::init(test_support::open_fixture_database(":memory:")));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(
+        test_support::open_fixture_database(":memory:")));
     const auto ids = run_on_event_loop(
         users.create_many({{{"alice", "hash"}}, {{"bob", "hash"}}}));
     REQUIRE(ids.size() == 2);
@@ -255,8 +256,8 @@ TEST_CASE("Bulk deletion counts changed IDs once in hard and soft modes",
 TEST_CASE(
     "Soft delete hides a row and restore preserves its original creation time",
     "[users]") {
-    const auto users =
-        drogon::sync_wait(UserDao::init(open_test_database(":memory:")));
+    const auto users = drogon::sync_wait(
+        provision_dao<UserDao>(open_test_database(":memory:")));
     const auto id = drogon::sync_wait(users.create({{"alice", "hash"}}));
     const auto active = drogon::sync_wait(users.find_by_id(id).collect());
     REQUIRE(active);

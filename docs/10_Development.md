@@ -68,11 +68,15 @@ Container Registry image. Use a recent Docker Engine with Buildx and Compose v2.
 
 ```sh
 # Build and run from this checkout.
-docker compose up --build --wait
+docker compose build
+docker compose run --rm --no-deps --entrypoint /opt/app/drakoforge app schema apply
+docker compose up --no-build --wait
 
 # Or run the published image matching your machine.
 export APP_IMAGE=ghcr.io/harrisdeperceptron/drakoforge:main
 docker compose pull
+docker compose stop app
+docker compose run --rm --no-deps --entrypoint /opt/app/drakoforge app schema apply
 docker compose up --no-build --wait
 ```
 

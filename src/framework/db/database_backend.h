@@ -43,6 +43,13 @@ struct RankedTextSearch {
     std::string pattern;
 };
 
+struct TableSchema {
+    std::string name;
+    std::vector<DatabaseColumn> columns;
+    CompositeUniqueness composite;
+    bool operator==(const TableSchema&) const = default;
+};
+
 class DatabaseBackend {
   public:
     virtual ~DatabaseBackend() = default;
@@ -60,11 +67,12 @@ class DatabaseBackend {
     virtual std::string null_safe_equal(std::string_view column,
                                         std::size_t index) const = 0;
     virtual drogon::Task<> transaction(TransactionCallback work) = 0;
+    virtual drogon::Task<> read_transaction(TransactionCallback work) = 0;
     virtual drogon::Task<> savepoint(const DaoTransaction& tx,
                                      BatchCallback work) = 0;
-    virtual drogon::Task<> initialize_table(std::string table,
-                                            std::vector<DatabaseColumn> columns,
-                                            CompositeUniqueness composite) = 0;
+    virtual drogon::Task<> validate_table(const DaoTransaction& tx,
+                                          const TableSchema& table) const = 0;
+    virtual drogon::Task<> provision_table(const TableSchema& table) = 0;
     virtual std::optional<std::reference_wrapper<drogon::Mutex>>
     query_gate() const {
         return std::nullopt;

@@ -1,3 +1,4 @@
+#include "support/database_fixture.h"
 #include "database_fixture.h"
 #include "http_fixture.h"
 
@@ -21,6 +22,7 @@
 namespace http_test {
 
 using namespace APP_NAMESPACE;
+using APP_NAMESPACE::test_support::provision_dao;
 
 struct Widgets {
     struct Response {
@@ -228,7 +230,7 @@ static_assert(!CanMergeRoutes<StaticPrefixRoot, StaticFullRoot>);
 std::shared_ptr<WidgetService> make_widget_service() {
     auto database = test_support::open_fixture_database();
     return std::make_shared<WidgetService>(
-        drogon::sync_wait(WidgetDao::init(database)));
+        drogon::sync_wait(provision_dao<WidgetDao>(database)));
 }
 
 class FixtureServer {
@@ -305,7 +307,7 @@ class FixtureServer {
             Tokens(fixture_signing_key, std::chrono::seconds(1800)));
         using ReflectedWidgetService = CrudService<WidgetDao>;
         auto widgets = std::make_shared<ReflectedWidgetService>(
-            drogon::sync_wait(WidgetDao::init(database)));
+            drogon::sync_wait(provision_dao<WidgetDao>(database)));
         CrudRouter<ReflectedWidgetService>::route<"/fixture/static-widgets">(
             *runtime_, widgets, Auth())
             .with(std::string("note-"))

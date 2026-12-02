@@ -1,7 +1,5 @@
 #include "database_backend.h"
 
-#ifdef DRAKOFORGE_POSTGRESQL
-
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -77,10 +75,12 @@ std::string column_definition(const DatabaseColumn& column,
                std::visit([](const auto& value) { return sql_literal(value); },
                           *column.default_value);
     if (column.foreign_key) {
-        sql += " REFERENCES " + quote_identifier(schema) + "." +
-               quote_identifier(column.foreign_key->table) + " (" +
-               quote_identifier(column.foreign_key->column) +
-               ") ON UPDATE RESTRICT ON DELETE RESTRICT";
+        sql +=
+            " REFERENCES " +
+            (schema.empty() ? std::string{} : quote_identifier(schema) + ".") +
+            quote_identifier(column.foreign_key->table) + " (" +
+            quote_identifier(column.foreign_key->column) +
+            ") ON UPDATE RESTRICT ON DELETE RESTRICT";
     }
     if (!column.enum_labels.empty()) {
         sql += " CHECK (" + name + " IN (";
@@ -94,6 +94,90 @@ std::string column_definition(const DatabaseColumn& column,
     return sql;
 }
 
+std::string timestamp_body() {
+    return " BEGIN IF TG_OP = 'INSERT' THEN NEW.created_at := " +
+           std::string(timestamp_sql) +
+           "; NEW.updated_at := NEW.created_at; ELSE NEW.updated_at := " +
+           std::string(timestamp_sql) + "; END IF; RETURN NEW; END; ";
+}
+
+std::string timestamp_columns(const std::vector<DatabaseColumn>& columns) {
+    std::vector<std::string> names;
+    for (const auto& column : columns)
+        if (!column.timestamp)
+            names.push_back(quote_identifier(column.name));
+    std::ranges::sort(names);
+    std::string result;
+    for (const auto& name : names) {
+        if (!result.empty())
+            result += ", ";
+        result += name;
+    }
+    return result;
+}
+
+} // namespace
+
+namespace detail {
+
+std::vector<std::string> postgres_schema_sql(const TableSchema& table,
+                                             bool create) {
+    std::vector<std::string> sql;
+    const auto name = quote_identifier(table.name);
+    if (create) {
+        std::string columns;
+        for (const auto& column : table.columns) {
+            if (!columns.empty())
+                columns += ", ";
+            columns += column_definition(column, {});
+        }
+        sql.push_back("CREATE TABLE " + name + " (" + columns + ")");
+        for (const auto& column : table.columns)
+            if (column.indexed && !column.primary && !column.unique)
+                sql.push_back("CREATE INDEX ON " + name + " (" +
+                              quote_identifier(column.name) +
+                              (column.index_descending ? " DESC)" : ")"));
+        for (const auto& composite : table.composite) {
+            std::string keys;
+            for (const auto& key : composite) {
+                if (!keys.empty())
+                    keys += ", ";
+                keys += quote_identifier(key);
+            }
+            sql.push_back("CREATE UNIQUE INDEX ON " + name + " (" + keys + ")");
+        }
+    }
+    if (std::ranges::any_of(table.columns, &DatabaseColumn::timestamp)) {
+        const auto function =
+            quote_identifier("_drakoforge_ts_" + table.name) + "()";
+        if (create)
+            sql.push_back("CREATE FUNCTION " + function +
+                          " RETURNS trigger LANGUAGE plpgsql AS $$" +
+                          timestamp_body() + "$$");
+        else
+            sql.push_back("DROP TRIGGER _drakoforge_timestamps ON " + name);
+        sql.push_back("CREATE TRIGGER _drakoforge_timestamps BEFORE INSERT OR "
+                      "UPDATE OF " +
+                      timestamp_columns(table.columns) + " ON " + name +
+                      " FOR EACH ROW EXECUTE FUNCTION " + function);
+    }
+    return sql;
+}
+
+std::string postgres_add_column(std::string_view table,
+                                const DatabaseColumn& column) {
+    return "ALTER TABLE " + quote_identifier(table) + " ADD COLUMN " +
+           column_definition(column, {});
+}
+
+}
+}
+
+#ifdef DRAKOFORGE_POSTGRESQL
+namespace APP_NAMESPACE {
+namespace {
+using detail::quote_identifier;
+
 class PostgresSchema {
   public:
     PostgresSchema(const drogon::orm::DbClientPtr& client, std::string table,
@@ -102,7 +186,7 @@ class PostgresSchema {
         : client_(client), table_(std::move(table)),
           columns_(std::move(columns)), composite_(std::move(composite)) {}
 
-    drogon::Task<> apply() const {
+    drogon::Task<> apply(bool provision) const {
         const auto context =
             co_await this->query("SELECT current_schema(), "
                                  "current_setting('max_identifier_length')");
@@ -116,8 +200,9 @@ class PostgresSchema {
 
         const auto name = quote_identifier(table_);
         const auto table = quote_identifier(schema) + "." + name;
-        co_await this->query(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", table);
+        if (provision)
+            co_await this->query(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", table);
         const auto relation = co_await this->query(
             "SELECT to_regclass($1)::oid::text, c.relkind::text, "
             "c.relpersistence::text, "
@@ -128,6 +213,8 @@ class PostgresSchema {
         if (relation[0][3].as<bool>())
             this->fail("table resolves outside the current schema");
         if (relation[0][0].isNull()) {
+            if (!provision)
+                this->fail("missing table");
             std::string definitions;
             for (const auto& column : columns_) {
                 if (!definitions.empty())
@@ -152,7 +239,7 @@ class PostgresSchema {
                 co_await this->validate_column(*actual, column);
                 continue;
             }
-            if (column.primary || column.unique ||
+            if (!provision || column.primary || column.unique ||
                 (!column.nullable && !column.default_value))
                 this->fail("missing column " + column.name);
             co_await this->query("ALTER TABLE " + table + " ADD COLUMN " +
@@ -165,8 +252,8 @@ class PostgresSchema {
                 this->fail("unexpected column " + row[0].as<std::string>());
         }
         co_await this->validate_constraints(table, schema);
-        co_await this->validate_indexes(table);
-        co_await this->initialize_timestamps(table, schema);
+        co_await this->validate_indexes(table, provision);
+        co_await this->initialize_timestamps(table, schema, provision);
     }
 
   private:
@@ -328,7 +415,8 @@ class PostgresSchema {
         }
     }
 
-    drogon::Task<> validate_indexes(const std::string& table) const {
+    drogon::Task<> validate_indexes(const std::string& table,
+                                    bool provision) const {
         const auto rows = co_await this->query(
             "SELECT i.indisunique, i.indimmediate, i.indisprimary, "
             "i.indisvalid AND i.indisready AND i.indislive "
@@ -373,10 +461,14 @@ class PostgresSchema {
             }
             if (column.unique && !column.primary && !present)
                 this->fail("missing unique index on " + column.name);
-            if (column.indexed && !column.primary && !column.unique && !present)
+            if (column.indexed && !column.primary && !column.unique &&
+                !present) {
+                if (!provision)
+                    this->fail("missing index on " + column.name);
                 co_await this->query(
                     "CREATE INDEX ON " + table + " (" + name +
                     (column.index_descending ? " DESC)" : ")"));
+            }
         }
         for (const auto& fields : composite_) {
             std::string names;
@@ -395,6 +487,8 @@ class PostgresSchema {
                     this->fail("incompatible composite unique index");
                 present = true;
             }
+            if (!present && !provision)
+                this->fail("missing composite unique index");
             if (!present)
                 co_await this->query("CREATE UNIQUE INDEX ON " + table + " (" +
                                      names + ")");
@@ -402,29 +496,22 @@ class PostgresSchema {
     }
 
     drogon::Task<> initialize_timestamps(const std::string& table,
-                                         const std::string& schema) const {
+                                         const std::string& schema,
+                                         bool provision) const {
         constexpr std::string_view trigger = "_drakoforge_timestamps";
         const auto triggers = co_await this->query(
             "SELECT tgfoid::text, tgtype = 23 AND tgenabled = 'O' "
             "AND NOT tgisinternal AND tgqual IS NULL AND tgnargs = 0, "
             "(SELECT string_agg(chr(34) || replace(a.attname, chr(34), chr(34) "
-            "|| chr(34)) || chr(34), ', ' ORDER BY k.n) "
+            "|| chr(34)) || chr(34), ', ' ORDER BY a.attname COLLATE \"C\") "
             "FROM unnest(tgattr::smallint[]) WITH ORDINALITY AS k(attnum, n) "
             "JOIN pg_attribute a ON a.attrelid = tgrelid AND a.attnum = "
             "k.attnum) "
             "FROM pg_trigger WHERE tgrelid = $1::regclass AND tgname = $2",
             table, std::string(trigger));
-        std::string update_columns;
-        bool timestamps = false;
-        for (const auto& column : columns_) {
-            if (column.timestamp) {
-                timestamps = true;
-                continue;
-            }
-            if (!update_columns.empty())
-                update_columns += ", ";
-            update_columns += quote_identifier(column.name);
-        }
+        const auto update_columns = timestamp_columns(columns_);
+        const auto timestamps =
+            std::ranges::any_of(columns_, &DatabaseColumn::timestamp);
         if (!timestamps) {
             if (!triggers.empty())
                 this->fail("unexpected managed timestamp trigger");
@@ -435,11 +522,7 @@ class PostgresSchema {
         const auto function =
             quote_identifier(schema) + "." +
             quote_identifier(function_name[0][0].as<std::string>());
-        const std::string body =
-            " BEGIN IF TG_OP = 'INSERT' THEN NEW.created_at := " +
-            std::string(timestamp_sql) +
-            "; NEW.updated_at := NEW.created_at; ELSE NEW.updated_at := " +
-            std::string(timestamp_sql) + "; END IF; RETURN NEW; END; ";
+        const auto body = timestamp_body();
         const auto functions = co_await this->query(
             "SELECT p.oid::text, p.prosrc, l.lanname = 'plpgsql' "
             "AND p.prorettype = 'trigger'::regtype AND NOT p.prosecdef "
@@ -457,6 +540,8 @@ class PostgresSchema {
                 this->fail("incompatible managed timestamp objects");
             co_return;
         }
+        if (!provision)
+            this->fail("missing managed timestamp trigger");
         if (!functions.empty())
             this->fail("timestamp function name is already in use");
         co_await this->query("CREATE FUNCTION " + function +
@@ -530,9 +615,19 @@ class PostgresBackend final : public DatabaseBackend {
     }
 
     drogon::Task<> transaction(TransactionCallback work) override {
+        co_await this->run_transaction(std::move(work), false);
+    }
+
+    drogon::Task<> read_transaction(TransactionCallback work) override {
+        co_await this->run_transaction(std::move(work), true);
+    }
+
+  private:
+    drogon::Task<> run_transaction(TransactionCallback work, bool read_only) {
         const auto lock = co_await gate_.scoped_lock();
         const auto& connection = client();
-        co_await detail::execute_on(connection, "BEGIN");
+        co_await detail::execute_on(connection,
+                                    read_only ? "BEGIN READ ONLY" : "BEGIN");
         PostgresTransaction tx(*this);
         std::exception_ptr failure;
         try {
@@ -563,6 +658,7 @@ class PostgresBackend final : public DatabaseBackend {
         }
     }
 
+  public:
     drogon::Task<> savepoint(const DaoTransaction& tx,
                              BatchCallback work) override {
         if (std::addressof(tx.backend()) != this) {
@@ -596,14 +692,21 @@ class PostgresBackend final : public DatabaseBackend {
         }
     }
 
-    drogon::Task<> initialize_table(std::string table,
-                                    std::vector<DatabaseColumn> columns,
-                                    CompositeUniqueness composite) override {
-        co_await transaction([&](DaoTransaction& tx) -> drogon::Task<> {
-            const PostgresSchema schema(tx.client(), std::move(table),
-                                        std::move(columns),
-                                        std::move(composite));
-            co_await schema.apply();
+    drogon::Task<> validate_table(const DaoTransaction& tx,
+                                  const TableSchema& table) const override {
+        if (&tx.backend() != this)
+            throw std::invalid_argument(
+                "Schema and transaction must use the same database");
+        const PostgresSchema schema(tx.client(), table.name, table.columns,
+                                    table.composite);
+        co_await schema.apply(false);
+    }
+
+    drogon::Task<> provision_table(const TableSchema& table) override {
+        co_await this->transaction([&](DaoTransaction& tx) -> drogon::Task<> {
+            const PostgresSchema schema(tx.client(), table.name, table.columns,
+                                        table.composite);
+            co_await schema.apply(true);
         });
     }
 

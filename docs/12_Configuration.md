@@ -81,7 +81,8 @@ Set the listen port and log level in the project root's `config.json`.
 }
 ```
 
-Start the app with `xmake run app_server`. It listens on
+Run `xmake run drakoforge schema apply`, then start the app with
+`xmake run app_server`. It listens on
 `http://127.0.0.1:8081` with the remaining server defaults.
 
 | Server field | Default |
@@ -138,10 +139,9 @@ with PostgreSQL, provision
 a separate database and set `APP_POSTGRES_CONNECTION` in the environment or
 ignored `.env` file. Use PostgreSQL keyword/value connection settings, such
 as `host=127.0.0.1 port=5432 dbname=drakoforge user=drakoforge`. The database
-role that initializes or upgrades the schema needs DDL privileges. Once
-the schema matches, a serving role can reopen it with schema usage and the
-normal table and sequence permissions. Keep passwords
-out of tracked files. The adapter initializes tables during startup.
+role running `drakoforge schema apply` needs DDL privileges. The serving role
+needs schema usage, SELECT on `_drakoforge_migrations`, and the usual table
+and sequence permissions. Keep passwords out of tracked files.
 Existing SQLite data stays in the SQLite database.
 
 Drogon 1.9.14 supplies PostgreSQL SQLSTATE for server-reported query errors.

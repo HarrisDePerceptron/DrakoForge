@@ -31,6 +31,7 @@ From the project root:
 npm ci
 xmake f -m debug
 xmake
+xmake run drakoforge schema apply
 xmake run app_server
 ```
 

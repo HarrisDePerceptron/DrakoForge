@@ -11,6 +11,7 @@
 
 namespace {
 using namespace APP_NAMESPACE;
+using APP_NAMESPACE::test_support::provision_dao;
 using test_support::open_test_database;
 using test_support::run_on_event_loop;
 using namespace std::chrono_literals;
@@ -18,11 +19,12 @@ using namespace std::chrono_literals;
 TEST_CASE("DAO transactions commit or roll back typed operations across tables",
           "[users]") {
     const auto database = test_support::open_fixture_database(":memory:");
-    const auto users = drogon::sync_wait(UserDao::init(database));
-    const auto reviewers = drogon::sync_wait(IndexedDao::init(database));
-    const auto posts = drogon::sync_wait(PostDao::init(database));
-    const auto other = drogon::sync_wait(
-        UserDao::init(test_support::open_fixture_database(":memory:")));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
+    const auto reviewers =
+        drogon::sync_wait(provision_dao<IndexedDao>(database));
+    const auto posts = drogon::sync_wait(provision_dao<PostDao>(database));
+    const auto other = drogon::sync_wait(provision_dao<UserDao>(
+        test_support::open_fixture_database(":memory:")));
     std::int64_t author_id = 0;
     drogon::sync_wait(
         database->transaction([&](DaoTransaction& tx) -> drogon::Task<> {
@@ -81,7 +83,7 @@ TEST_CASE("DAO transactions commit or roll back typed operations across tables",
 TEST_CASE("A competing DAO write waits for rollback and commits independently",
           "[users]") {
     const auto database = test_support::open_fixture_database(":memory:");
-    const auto users = drogon::sync_wait(UserDao::init(database));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
     std::promise<void> inserted;
     std::promise<void> release;
     auto transaction = std::async(std::launch::async, [&] {
@@ -119,7 +121,7 @@ TEST_CASE("A competing DAO write waits for rollback and commits independently",
 
 TEST_CASE("A SQLite backend with a failed rollback is unavailable", "[users]") {
     const auto database = open_test_database(":memory:");
-    const auto users = drogon::sync_wait(UserDao::init(database));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
     CHECK_THROWS(drogon::sync_wait(
         database->transaction([&](DaoTransaction& tx) -> drogon::Task<> {
             co_await users.execute_sql(tx, "ROLLBACK");
@@ -133,7 +135,7 @@ TEST_CASE("A failed bulk savepoint preserves earlier and later outer "
           "transaction writes",
           "[users]") {
     const auto database = test_support::open_fixture_database(":memory:");
-    const auto users = drogon::sync_wait(UserDao::init(database));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
     run_on_event_loop(
         database->transaction([&](DaoTransaction& tx) -> drogon::Task<> {
             const auto owner =
@@ -163,9 +165,10 @@ TEST_CASE("A foreign-key failure rolls back bulk deletion without discarding "
           "the outer transaction",
           "[users]") {
     const auto database = test_support::open_fixture_database(":memory:");
-    const auto users = drogon::sync_wait(UserDao::init(database));
-    const auto reviewers = drogon::sync_wait(IndexedDao::init(database));
-    const auto posts = drogon::sync_wait(PostDao::init(database));
+    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
+    const auto reviewers =
+        drogon::sync_wait(provision_dao<IndexedDao>(database));
+    const auto posts = drogon::sync_wait(provision_dao<PostDao>(database));
     run_on_event_loop(
         database->transaction([&](DaoTransaction& tx) -> drogon::Task<> {
             const auto first = co_await users.create(tx, {{"first", "hash"}});

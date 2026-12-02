@@ -112,11 +112,16 @@ register_book_routes(runtime, services->books);
 
 ## Run and call the endpoint
 
+Add the Books DAO to the app schema list in `src/app/dao/app_schema.cpp`.
+Then run `xmake run drakoforge schema generate add_books` and review the
+migration.
+
 Once the Books API is wired up and the prerequisites are installed, start the
 app from the project root. See [Introduction](/docs/introduction#section-build-and-run)
 for the first build.
 
 ```sh
+xmake run drakoforge schema apply
 xmake run app_server
 ```
 

@@ -1,0 +1,527 @@
+[
+  {
+    "columns" : 
+    [
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "author_id",
+        "nullable" : false,
+        "primary" : false,
+        "references" : 
+        {
+          "column" : "id",
+          "table" : "users"
+        },
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "created_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "deleted_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : true,
+        "indexed" : false,
+        "name" : "id",
+        "nullable" : false,
+        "primary" : true,
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "post_id",
+        "nullable" : false,
+        "primary" : false,
+        "references" : 
+        {
+          "column" : "id",
+          "table" : "social_posts"
+        },
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "text",
+        "nullable" : false,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "text",
+        "unique" : false
+      },
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "updated_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      }
+    ],
+    "composite_unique" : [],
+    "name" : "social_comments"
+  },
+  {
+    "columns" : 
+    [
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "created_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "deleted_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : true,
+        "indexed" : false,
+        "name" : "id",
+        "nullable" : false,
+        "primary" : true,
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "post_id",
+        "nullable" : false,
+        "primary" : false,
+        "references" : 
+        {
+          "column" : "id",
+          "table" : "social_posts"
+        },
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "updated_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "user_id",
+        "nullable" : false,
+        "primary" : false,
+        "references" : 
+        {
+          "column" : "id",
+          "table" : "users"
+        },
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      }
+    ],
+    "composite_unique" : 
+    [
+      [
+        "post_id",
+        "user_id"
+      ]
+    ],
+    "name" : "social_likes"
+  },
+  {
+    "columns" : 
+    [
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "author_id",
+        "nullable" : false,
+        "primary" : false,
+        "references" : 
+        {
+          "column" : "id",
+          "table" : "users"
+        },
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "created_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "deleted_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : true,
+        "indexed" : false,
+        "name" : "id",
+        "nullable" : false,
+        "primary" : true,
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "text",
+        "nullable" : false,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "text",
+        "unique" : false
+      },
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "updated_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      }
+    ],
+    "composite_unique" : [],
+    "name" : "social_posts"
+  },
+  {
+    "columns" : 
+    [
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "created_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "deleted_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "default" : false,
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "done",
+        "nullable" : false,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "boolean",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : true,
+        "indexed" : false,
+        "name" : "id",
+        "nullable" : false,
+        "primary" : true,
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "list_id",
+        "nullable" : false,
+        "primary" : false,
+        "references" : 
+        {
+          "column" : "id",
+          "table" : "todo_lists"
+        },
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "title",
+        "nullable" : false,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "text",
+        "unique" : false
+      },
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "updated_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      }
+    ],
+    "composite_unique" : [],
+    "name" : "todo_items"
+  },
+  {
+    "columns" : 
+    [
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "created_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "deleted_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : true,
+        "indexed" : false,
+        "name" : "id",
+        "nullable" : false,
+        "primary" : true,
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "owner_id",
+        "nullable" : false,
+        "primary" : false,
+        "references" : 
+        {
+          "column" : "id",
+          "table" : "users"
+        },
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "title",
+        "nullable" : false,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "text",
+        "unique" : false
+      },
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "updated_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      }
+    ],
+    "composite_unique" : [],
+    "name" : "todo_lists"
+  },
+  {
+    "columns" : 
+    [
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "created_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "deleted_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : true,
+        "indexed" : false,
+        "name" : "id",
+        "nullable" : false,
+        "primary" : true,
+        "timestamp" : false,
+        "type" : "integer",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "password_hash",
+        "nullable" : false,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "text",
+        "unique" : false
+      },
+      {
+        "default" : "[\"member\"]",
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "roles",
+        "nullable" : false,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "text",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "seed_key",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "text",
+        "unique" : true
+      },
+      {
+        "descending" : true,
+        "generated" : false,
+        "indexed" : true,
+        "name" : "updated_at",
+        "nullable" : true,
+        "primary" : false,
+        "timestamp" : true,
+        "type" : "datetime",
+        "unique" : false
+      },
+      {
+        "descending" : false,
+        "generated" : false,
+        "indexed" : false,
+        "name" : "username",
+        "nullable" : false,
+        "primary" : false,
+        "timestamp" : false,
+        "type" : "text",
+        "unique" : true
+      }
+    ],
+    "composite_unique" : [],
+    "name" : "users"
+  }
+]

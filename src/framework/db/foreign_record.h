@@ -100,8 +100,10 @@ struct FieldTraits<Foreign<Record, nullable>> {
     static std::optional<ColumnDefault> default_metadata() {
         return std::nullopt;
     }
-    static constexpr std::optional<ForeignKey> foreign_key() {
-        return ForeignKey{Record::table_name, Record::key_column};
+    static constexpr bool has_foreign_key = true;
+    static std::optional<ForeignKey> foreign_key() {
+        return ForeignKey{std::string(Record::table_name),
+                          std::string(Record::key_column)};
     }
 };
 
