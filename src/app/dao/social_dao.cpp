@@ -1,5 +1,4 @@
 #include "social_dao.h"
-#include "search_sql.h"
 #include "user_dao.h"
 
 namespace APP_NAMESPACE {
@@ -71,22 +70,22 @@ SocialPostDao::read_views(std::int64_t user, std::int64_t limit,
 }
 
 drogon::Task<std::vector<PostMatch>>
-SocialPostDao::search(std::string query) const& {
-    const auto rows = co_await execute_sql(
-        "SELECT p.id, COALESCE(u.username, 'Deleted user'), p.text "
-        "FROM social_posts p LEFT JOIN users u ON u.id = p.author_id AND "
-        "u.deleted_at IS NULL "
-        "WHERE p.deleted_at IS NULL AND lower(p.text) LIKE lower(" +
-            this->parameter(2) + ") ESCAPE '!' ORDER BY " +
-            search_sql::ranking("p.text", this->parameter(1)) +
-            ", p.created_at DESC, p.id DESC LIMIT 5",
-        query, search_sql::literal_pattern(query));
-    std::vector<PostMatch> result;
-    for (const auto& row : rows) {
-        result.push_back({row[0].as<std::int64_t>(), row[1].as<std::string>(),
-                          row[2].as<std::string>()});
-    }
-    co_return result;
+SocialPostDao::search(std::string query, const UserDao& users) const& {
+    auto rows = co_await this->find()
+                    .search_text<&SocialPost::text>(std::move(query))
+                    .order_by<&SocialPost::created_at>(SortDirection::desc)
+                    .order_by<&SocialPost::id>(SortDirection::desc)
+                    .with_foreign<&SocialPost::author_id>(users)
+                    .limit(5)
+                    .collect();
+    co_return std::move(rows)
+        .map([](SocialPost&& row) {
+            const auto& author = row.author_id.record();
+            return PostMatch{row.id.value(),
+                             author ? author->username.value : "Deleted user",
+                             std::move(row.text)};
+        })
+        .items;
 }
 
 namespace {

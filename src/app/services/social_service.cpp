@@ -13,7 +13,7 @@ drogon::Task<SearchResults>
 SocialService::search(std::string query, const UserService& users) const {
     if (query.empty())
         co_return SearchResults{};
-    auto posts = co_await posts_.search(query);
+    auto posts = co_await posts_.search(query, users.dao());
     auto matches = co_await users.dao().search(std::move(query));
     co_return SearchResults{std::move(posts), std::move(matches)};
 }

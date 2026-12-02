@@ -509,6 +509,16 @@ class PostgresBackend final : public DatabaseBackend {
         return "strpos(" + std::string(column) + ", " + parameter(index) +
                ") > 0";
     }
+    std::string case_folded_text(std::string_view column) const override {
+        return "lower(" + std::string(column) + ")";
+    }
+    RankedTextSearch ranked_text_search(std::string_view column,
+                                        std::size_t term_index,
+                                        std::size_t pattern_index,
+                                        std::string_view term) const override {
+        return detail::make_ranked_text_search(*this, column, term_index,
+                                               pattern_index, term);
+    }
     std::string null_safe_equal(std::string_view column,
                                 std::size_t index) const override {
         return std::string(column) + " IS NOT DISTINCT FROM " +

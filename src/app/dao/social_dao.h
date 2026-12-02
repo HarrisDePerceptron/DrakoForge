@@ -23,9 +23,10 @@ class SocialPostDao final : public BaseDao<SocialPost, SocialPostDao> {
                                                std::int64_t post) const&;
     drogon::Task<std::optional<PostView>>
     view(std::int64_t user, std::int64_t post) const&& = delete;
-    drogon::Task<std::vector<PostMatch>> search(std::string query) const&;
+    drogon::Task<std::vector<PostMatch>> search(std::string query,
+                                                const UserDao& users) const&;
     drogon::Task<std::vector<PostMatch>>
-    search(std::string query) const&& = delete;
+    search(std::string query, const UserDao& users) const&& = delete;
 
   private:
     drogon::Task<std::vector<PostView>>

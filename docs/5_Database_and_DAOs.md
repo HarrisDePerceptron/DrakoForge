@@ -132,6 +132,12 @@ transaction or `execute_sql(sql, args...)` for a standalone query.
 membership. Separate filters combine with `AND`. Contains matches literal,
 case-sensitive text. Pass a reusable or negated predicate to `.where(predicate)`.
 
+On `find()`, add `.search_text<Member>(term)` once to match a literal,
+case-insensitive substring in a text field. Results rank exact matches first,
+then prefixes, then other substrings. Existing ordering breaks ties within
+each rank. Use `.order_by_case_insensitive<Member>()` to sort by a text field
+using the database's lowercase conversion.
+
 ## Declare a unique pair
 
 The `TaskFields` example creates or reuses a unique index on

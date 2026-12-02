@@ -34,6 +34,11 @@ struct IncludeDeleted {};
 
 template <auto member> struct OrderBy {
     SortDirection direction;
+    bool case_insensitive = false;
+};
+struct TextSearch {
+    std::string_view column;
+    std::string term;
 };
 
 template <auto first, auto... rest> consteval bool valid_composite_members() {
@@ -98,6 +103,11 @@ class BaseDao {
 
     template <auto member>
     using FieldValue = typename detail::DaoMember<decltype(member)>::Type;
+
+    template <auto member>
+    static constexpr bool text_member =
+        std::same_as<typename detail::Nullable<FieldValue<member>>::Type,
+                     std::string>;
 
     template <auto member>
     using ModelField =
@@ -530,10 +540,17 @@ class BaseDao {
 
     template <bool insert> static void check_id(const Record& record);
 
+    struct FindOrder {
+        std::string_view column;
+        SortDirection direction;
+        bool case_insensitive = false;
+    };
+
     struct FindQuery {
         EqualityFilters equality;
         std::vector<std::string_view> selected;
-        std::vector<std::pair<std::string_view, SortDirection>> ordering;
+        std::vector<FindOrder> ordering;
+        std::optional<detail::TextSearch> search;
         bool all = false;
         bool include_deleted = false;
     };
@@ -557,6 +574,8 @@ class BaseDao {
 
     template <auto member>
     static auto collect(FindQuery& query, detail::OrderBy<member> order);
+
+    static auto collect(FindQuery& query, detail::TextSearch& search);
 
     template <auto member>
     static auto collect(FindQuery&, detail::DaoPredicate<member>& predicate);

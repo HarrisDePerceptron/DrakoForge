@@ -614,4 +614,33 @@ TEST_CASE("Drogon rows map named columns and respect nullable members",
                     std::runtime_error);
 }
 
+TEST_CASE("Typed text search ranks literal matches alongside bound filters",
+          "[users][text_search]") {
+    const auto users = drogon::sync_wait(
+        UserDao::init(test_support::open_fixture_database(":memory:")));
+    const auto exact = drogon::sync_wait(users.create({{"!A_%'", "match"}}));
+    const auto prefix =
+        drogon::sync_wait(users.create({{"!a_%' prefix", "match"}}));
+    const auto later = drogon::sync_wait(users.create({{"Z !a_%'", "match"}}));
+    const auto earlier =
+        drogon::sync_wait(users.create({{"alpha !a_%'", "match"}}));
+    drogon::sync_wait(users.create({{"!aXyz'", "match"}}));
+    drogon::sync_wait(users.create({{"a_%'", "match"}}));
+    drogon::sync_wait(users.create({{"!a_%'", "other"}}));
+
+    const auto rows = drogon::sync_wait(
+        users.find()
+            .where<&UserRecord::password_hash>("match")
+            .search_text<&UserRecord::username>("!a_%'")
+            .order_by_case_insensitive<&UserRecord::username>()
+            .limit(4)
+            .collect());
+    REQUIRE(rows.items.size() == 4);
+    CHECK(rows.items[0].id == exact);
+    CHECK(rows.items[1].id == prefix);
+    CHECK(rows.items[2].id == earlier);
+    CHECK(rows.items[3].id == later);
+    CHECK_FALSE(rows.has_more);
+}
+
 }

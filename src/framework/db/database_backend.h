@@ -37,6 +37,12 @@ using BatchCallback = std::function<drogon::Task<>(const DaoTransaction&)>;
 
 using CompositeUniqueness = std::vector<std::vector<std::string>>;
 
+struct RankedTextSearch {
+    std::string predicate;
+    std::string rank;
+    std::string pattern;
+};
+
 class DatabaseBackend {
   public:
     virtual ~DatabaseBackend() = default;
@@ -45,6 +51,12 @@ class DatabaseBackend {
     virtual std::string parameter(std::size_t index) const = 0;
     virtual std::string contains_text(std::string_view column,
                                       std::size_t index) const = 0;
+    virtual std::string case_folded_text(std::string_view column) const = 0;
+    // The term and the returned pattern are bound at the respective indices.
+    virtual RankedTextSearch
+    ranked_text_search(std::string_view column, std::size_t term_index,
+                       std::size_t pattern_index,
+                       std::string_view term) const = 0;
     virtual std::string null_safe_equal(std::string_view column,
                                         std::size_t index) const = 0;
     virtual drogon::Task<> transaction(TransactionCallback work) = 0;
@@ -70,6 +82,30 @@ open_postgres_database(std::string connection_info);
 namespace detail {
 
 std::string quote_identifier(std::string_view identifier);
+
+inline RankedTextSearch make_ranked_text_search(const DatabaseBackend& backend,
+                                                std::string_view column,
+                                                std::size_t term_index,
+                                                std::size_t pattern_index,
+                                                std::string_view term) {
+    const auto value = backend.case_folded_text(column);
+    const auto query = backend.case_folded_text(backend.parameter(term_index));
+    const auto pattern_marker =
+        backend.case_folded_text(backend.parameter(pattern_index));
+    std::string pattern = "%";
+    for (const char character : term) {
+        if (character == '!' || character == '%' || character == '_')
+            pattern += '!';
+        pattern += character;
+    }
+    pattern += '%';
+
+    return {value + " LIKE " + pattern_marker + " ESCAPE '!'",
+            "CASE WHEN " + value + " = " + query + " THEN 0 WHEN substr(" +
+                value + ", 1, length(" + query + ")) = " + query +
+                " THEN 1 ELSE 2 END",
+            std::move(pattern)};
+}
 
 using QueryValue =
     std::variant<std::nullptr_t, std::int64_t, double, bool, std::string>;

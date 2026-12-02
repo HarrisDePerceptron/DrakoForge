@@ -170,6 +170,8 @@ TEST_CASE("Search ranks literal active post and username matches independently",
         const auto exact_post = co_await posts.create({{author, "A_%"}});
         const auto prefix_post =
             co_await posts.create({{author, "a_% prefix"}});
+        const auto deleted_author_post =
+            co_await posts.create({{deleted_user, "suffix a_%"}});
         const auto deleted_post = co_await posts.create({{author, "a_%"}});
         REQUIRE(co_await posts.soft_delete_by_id(deleted_post));
         const auto unrelated = co_await posts.create({{author, "unrelated"}});
@@ -178,12 +180,14 @@ TEST_CASE("Search ranks literal active post and username matches independently",
         SocialService social(std::move(posts), std::move(comments),
                              std::move(likes));
         const auto initial = co_await social.search("a_%", users);
-        REQUIRE(initial.posts.size() == 2);
+        REQUIRE(initial.posts.size() == 3);
         REQUIRE(initial.users.size() == 5);
         CHECK(initial.users.front().id == exact_user);
         CHECK(initial.users[1].username == "a_%0");
         CHECK(initial.posts[0].id == exact_post);
         CHECK(initial.posts[1].id == prefix_post);
+        CHECK(initial.posts[2].id == deleted_author_post);
+        CHECK(initial.posts[2].author == "Deleted user");
         CHECK_FALSE(co_await social.view(author, deleted_post));
         CHECK_FALSE(co_await social.user_posts(author, deleted_user,
                                                PageQuery::numbered(1), users));

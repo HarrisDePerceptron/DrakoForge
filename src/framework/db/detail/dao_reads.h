@@ -144,7 +144,16 @@ auto BaseDao<Record, Derived, options>::collect(FindQuery& query,
     -> auto {
     constexpr auto name = glz::get_name<member>();
     require_enabled_column(name);
-    query.ordering.emplace_back(name, order.direction);
+    query.ordering.emplace_back(name, order.direction, order.case_insensitive);
+    return std::tuple{};
+}
+
+template <typename Record, typename Derived, DaoOptions options>
+auto BaseDao<Record, Derived, options>::collect(FindQuery& query,
+                                                detail::TextSearch& search)
+    -> auto {
+    require_enabled_column(search.column);
+    query.search = std::move(search);
     return std::tuple{};
 }
 
@@ -269,16 +278,9 @@ auto BaseDao<Record, Derived, options>::find_page(TransactionScope tx,
         query.ordering.emplace_back("updated_at", SortDirection::desc);
     }
     if (std::ranges::none_of(query.ordering, [](const auto& item) {
-            return item.first == Record::key_column;
+            return item.column == Record::key_column && !item.case_insensitive;
         })) {
         query.ordering.emplace_back(Record::key_column, SortDirection::asc);
-    }
-    std::string ordering;
-    for (const auto& [name, direction] : query.ordering) {
-        append_column(ordering, detail::quote_identifier(name) +
-                                    (direction == SortDirection::desc
-                                         ? " DESC NULLS LAST"
-                                         : " ASC NULLS LAST"));
     }
     std::vector<detail::QueryValue> values;
     std::apply(
@@ -295,6 +297,26 @@ auto BaseDao<Record, Derived, options>::find_page(TransactionScope tx,
         values.push_back(std::move(value));
         sql += database_->null_safe_equal(detail::quote_identifier(name),
                                           values.size());
+    }
+    std::string ordering;
+    if (query.search) {
+        auto& [column, term] = *query.search;
+        auto search = database_->ranked_text_search(
+            detail::quote_identifier(column), values.size() + 1,
+            values.size() + 2, term);
+        sql += has_where ? " AND " : " WHERE ";
+        sql += search.predicate;
+        values.emplace_back(std::move(term));
+        values.emplace_back(std::move(search.pattern));
+        ordering = std::move(search.rank);
+    }
+    for (const auto& [column, direction, case_insensitive] : query.ordering) {
+        auto expression = detail::quote_identifier(column);
+        if (case_insensitive)
+            expression = database_->case_folded_text(expression);
+        expression += direction == SortDirection::desc ? " DESC NULLS LAST"
+                                                       : " ASC NULLS LAST";
+        append_column(ordering, expression);
     }
     sql += " ORDER BY " + ordering + " LIMIT " + parameter(values.size() + 1) +
            " OFFSET " + parameter(values.size() + 2);
