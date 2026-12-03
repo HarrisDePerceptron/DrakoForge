@@ -24,7 +24,6 @@ struct SampleRow {
 
 namespace {
 using namespace APP_NAMESPACE;
-using APP_NAMESPACE::test_support::provision_dao;
 using test_support::open_test_database;
 using test_support::run_on_event_loop;
 using test_support::SampleRow;
@@ -70,10 +69,9 @@ TEST_CASE("Foreign selections load one ordered page with shared and nullable "
           "references",
           "[users]") {
     const auto database = test_support::open_fixture_database(":memory:");
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
-    const auto reviewers =
-        drogon::sync_wait(provision_dao<IndexedDao>(database));
-    const auto posts = drogon::sync_wait(provision_dao<PostDao>(database));
+    const auto users = drogon::sync_wait(UserDao::init(database));
+    const auto reviewers = drogon::sync_wait(IndexedDao::init(database));
+    const auto posts = drogon::sync_wait(PostDao::init(database));
     const auto author = drogon::sync_wait(users.create({{"author", "hash"}}));
     drogon::sync_wait(reviewers.create({{7, "reviewer"}}));
     drogon::sync_wait(posts.create({{"first", author, {}}}));
@@ -105,8 +103,8 @@ TEST_CASE("Foreign selections load one ordered page with shared and nullable "
     CHECK(items[1].is_loaded<&PostRecord::reviewer_id>());
     CHECK_FALSE(items[1].reviewer_id.record());
 
-    const auto other_users = drogon::sync_wait(provision_dao<UserDao>(
-        test_support::open_fixture_database(":memory:")));
+    const auto other_users = drogon::sync_wait(
+        UserDao::init(test_support::open_fixture_database(":memory:")));
     CHECK_THROWS_WITH(
         drogon::sync_wait(posts.find()
                               .limit(2)
@@ -121,10 +119,9 @@ TEST_CASE(
     "Foreign page batches resolve uncommitted keys in the caller transaction",
     "[users]") {
     const auto database = open_test_database(":memory:");
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
-    const auto reviewers =
-        drogon::sync_wait(provision_dao<IndexedDao>(database));
-    const auto posts = drogon::sync_wait(provision_dao<PostDao>(database));
+    const auto users = drogon::sync_wait(UserDao::init(database));
+    const auto reviewers = drogon::sync_wait(IndexedDao::init(database));
+    const auto posts = drogon::sync_wait(PostDao::init(database));
 
     run_on_event_loop(
         database->transaction([&](DaoTransaction& tx) -> drogon::Task<> {
@@ -155,12 +152,11 @@ TEST_CASE("Foreign record fields enforce references and load related records "
     TemporaryDirectory temporary;
     const auto database = test_support::open_fixture_database(
         temporary.path() / "relations.sqlite3");
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
-    const auto reviewers =
-        drogon::sync_wait(provision_dao<IndexedDao>(database));
+    const auto users = drogon::sync_wait(UserDao::init(database));
+    const auto reviewers = drogon::sync_wait(IndexedDao::init(database));
     const auto author = drogon::sync_wait(users.create({{"author", "hash"}}));
     drogon::sync_wait(reviewers.create({{7, "reviewer"}}));
-    const auto posts = drogon::sync_wait(provision_dao<PostDao>(database));
+    const auto posts = drogon::sync_wait(PostDao::init(database));
     CHECK_THROWS(
         drogon::sync_wait(posts.create({{"invalid", author + 1, {}}})));
     const auto id = drogon::sync_wait(posts.create({{"first", author, {}}}));
@@ -201,8 +197,8 @@ TEST_CASE("Foreign record fields enforce references and load related records "
     REQUIRE(selected_both->reviewer_id.record());
     CHECK(selected_both->author_id.value.record()->username.value == "author");
     CHECK(selected_both->reviewer_id.record()->category.value == "reviewer");
-    const auto other_users = drogon::sync_wait(
-        provision_dao<UserDao>(test_support::open_fixture_database(
+    const auto other_users =
+        drogon::sync_wait(UserDao::init(test_support::open_fixture_database(
             temporary.path() / "other.sqlite3")));
     CHECK_THROWS_WITH(
         drogon::sync_wait(posts.find_by_id(id)
@@ -242,8 +238,8 @@ TEST_CASE("Foreign record fields enforce references and load related records "
 
 TEST_CASE("Base DAO filters by record members before paginating", "[users]") {
     TemporaryDirectory temporary;
-    const auto users = drogon::sync_wait(
-        provision_dao<UserDao>(test_support::open_fixture_database(
+    const auto users =
+        drogon::sync_wait(UserDao::init(test_support::open_fixture_database(
             temporary.path() / "filters.sqlite3")));
     const std::string punctuation = "charlie' --";
     drogon::sync_wait(users.create({{"alice", "shared", "demo"}}));
@@ -298,8 +294,8 @@ static_assert(!SupportsApiOk<std::vector<std::string>>);
 
 TEST_CASE("DAO paging metadata survives projection and API serialization",
           "[users]") {
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(
-        test_support::open_fixture_database(":memory:")));
+    const auto users = drogon::sync_wait(
+        UserDao::init(test_support::open_fixture_database(":memory:")));
     const auto alice = drogon::sync_wait(users.create({{"alice", "hash"}}));
     drogon::sync_wait(users.create({{"bob", "hash"}}));
     const auto request = drogon::HttpRequest::newHttpRequest();
@@ -369,8 +365,8 @@ static_assert(!SupportsUserCount<decltype(where<&PostRecord::id>(1))>);
 TEST_CASE("Find and count share typed comparison and membership predicates",
           "[users]") {
     TemporaryDirectory temporary;
-    const auto users = drogon::sync_wait(
-        provision_dao<UserDao>(test_support::open_fixture_database(
+    const auto users =
+        drogon::sync_wait(UserDao::init(test_support::open_fixture_database(
             temporary.path() / "predicates.sqlite3")));
     const auto first =
         drogon::sync_wait(users.create({{"Release %_notes", "hash", "dev"}}));
@@ -442,7 +438,7 @@ TEST_CASE("Find projects nullable fields and sorts by recent updates",
     TemporaryDirectory temporary;
     const auto backend =
         open_test_database(temporary.path() / "projection.sqlite3");
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(backend));
+    const auto users = drogon::sync_wait(UserDao::init(backend));
     const auto id =
         drogon::sync_wait(users.create({{"alpha", "hash", "seed"}}));
     const auto next = drogon::sync_wait(users.create({{"beta", "hash"}}));
@@ -493,7 +489,7 @@ TEST_CASE("Find projects nullable fields and sorts by recent updates",
     for (const auto& index : indexes)
         CHECK(index[1].as<int>() == 1);
 
-    const auto disabled = drogon::sync_wait(provision_dao<UntimedUserDao>(
+    const auto disabled = drogon::sync_wait(UntimedUserDao::init(
         open_test_database(temporary.path() / "untimed.sqlite3")));
     const auto first = drogon::sync_wait(disabled.create({{"zeta", "hash"}}));
     drogon::sync_wait(disabled.create({{"alpha", "hash"}}));
@@ -523,7 +519,7 @@ TEST_CASE("A typed tuple filter includes earlier rows and breaks ties by ID in "
           "a transaction",
           "[users]") {
     const auto database = test_support::open_fixture_database(":memory:");
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
+    const auto users = drogon::sync_wait(UserDao::init(database));
     run_on_event_loop(database->transaction([&](DaoTransaction& tx)
                                                 -> drogon::Task<> {
         const auto tied = co_await users.create(tx, {{"tied", "match"}});
@@ -573,8 +569,8 @@ TEST_CASE("A typed tuple filter includes earlier rows and breaks ties by ID in "
 TEST_CASE(
     "Named filters support ranges and nullable brace lists on find and count",
     "[users]") {
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(
-        test_support::open_fixture_database(":memory:")));
+    const auto users = drogon::sync_wait(
+        UserDao::init(test_support::open_fixture_database(":memory:")));
     const auto alice =
         drogon::sync_wait(users.create({{"alice", "hash", "demo"}}));
     const auto bob = drogon::sync_wait(users.create({{"bob", "hash"}}));
@@ -620,8 +616,8 @@ TEST_CASE("Drogon rows map named columns and respect nullable members",
 
 TEST_CASE("Typed text search ranks literal matches alongside bound filters",
           "[users][text_search]") {
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(
-        test_support::open_fixture_database(":memory:")));
+    const auto users = drogon::sync_wait(
+        UserDao::init(test_support::open_fixture_database(":memory:")));
     const auto exact = drogon::sync_wait(users.create({{"!A_%'", "match"}}));
     const auto prefix =
         drogon::sync_wait(users.create({{"!a_%' prefix", "match"}}));

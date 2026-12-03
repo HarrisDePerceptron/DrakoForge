@@ -23,8 +23,7 @@ using ColumnDefault =
     std::variant<std::string, std::int64_t, bool, double, DaoDateTime>;
 
 struct ForeignKey {
-    std::string table, column;
-    bool operator==(const ForeignKey&) const = default;
+    std::string_view table, column;
 };
 
 struct DatabaseColumn {
@@ -35,9 +34,8 @@ struct DatabaseColumn {
     bool generated = false;
     bool timestamp = false;
     std::optional<ForeignKey> foreign_key;
-    std::vector<std::string> enum_labels;
+    std::vector<std::string_view> enum_labels;
     bool index_descending = false;
-    bool operator==(const DatabaseColumn&) const = default;
 };
 
 enum class ColumnConstraint { primary, unique, indexed };
@@ -142,8 +140,9 @@ template <typename T> struct FieldTraits {
     static std::optional<ColumnDefault> default_metadata() {
         return std::nullopt;
     }
-    static constexpr bool has_foreign_key = false;
-    static std::optional<ForeignKey> foreign_key() { return std::nullopt; }
+    static constexpr std::optional<ForeignKey> foreign_key() {
+        return std::nullopt;
+    }
 };
 
 template <typename T, auto initial>

@@ -66,14 +66,14 @@ T row_to_struct(const drogon::orm::Row& row,
             detail::FieldTraits<std::remove_cvref_t<decltype(field)>>;
         if constexpr (detail::Nullable<typename Traits::Value>::nullable) {
             if (std::ranges::find(omitted, name) != omitted.end()) {
-                if constexpr (Traits::has_foreign_key)
+                if constexpr (Traits::foreign_key().has_value())
                     Traits::set_key(field, std::nullopt);
                 else
                     Traits::unwrap(field).reset();
                 return;
             }
         }
-        if constexpr (Traits::has_foreign_key) {
+        if constexpr (Traits::foreign_key().has_value()) {
             typename Traits::Value key{};
             detail::read_row_field(key, row.at(name), name.c_str());
             Traits::set_key(field, std::move(key));

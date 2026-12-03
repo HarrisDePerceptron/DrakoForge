@@ -103,14 +103,10 @@ dependencies.
 npm ci
 xmake f -m debug
 xmake
-xmake run drakoforge schema apply
 xmake run app_server
 ```
 
 Open <http://127.0.0.1:8080>.
-
-For a database created before migrations, run `xmake run drakoforge schema baseline`
-before applying pending migrations. See the [schema workflow](docs/5_Database_and_DAOs.md#evolve-a-schema).
 
 ### Docker
 

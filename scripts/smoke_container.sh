@@ -20,7 +20,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"${compose[@]}" run --rm --no-deps --entrypoint /opt/app/drakoforge app schema apply
 "${compose[@]}" up --no-build --pull never --wait --wait-timeout 60
 "${compose[@]}" logs --no-log-prefix app > "$work_dir/startup"
 grep -Eq '^Demo account created\. Username: demo-[[:xdigit:]]{12} Password: [[:xdigit:]]{32}$' \

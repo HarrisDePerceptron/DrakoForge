@@ -9,8 +9,6 @@
 #include <trantor/net/EventLoopThread.h>
 
 namespace APP_NAMESPACE {
-
-using test_support::provision_dao;
 namespace {
 
 template <typename Work> void on_database_loop(Work work) {
@@ -29,10 +27,10 @@ struct SocialFixture {
 
     static drogon::Task<SocialFixture> create(Workers& workers) {
         auto database = co_await test_support::open_fixture_database_async();
-        auto users = co_await provision_dao<UserDao>(database);
-        auto posts = co_await provision_dao<SocialPostDao>(database);
-        auto comments = co_await provision_dao<SocialCommentDao>(database);
-        auto likes = co_await provision_dao<SocialLikeDao>(database);
+        auto users = co_await UserDao::init(database);
+        auto posts = co_await SocialPostDao::init(database);
+        auto comments = co_await SocialCommentDao::init(database);
+        auto likes = co_await SocialLikeDao::init(database);
         co_return SocialFixture{
             UserService(std::move(users), test_password_hasher(workers)),
             SocialService(std::move(posts), std::move(comments),
@@ -51,7 +49,7 @@ TEST_CASE("Signup stores a usable password and rejects a duplicate username",
     on_database_loop([]() -> drogon::Task<> {
         auto database = co_await test_support::open_fixture_database_async();
         Workers workers;
-        UserService users(co_await provision_dao<UserDao>(database),
+        UserService users(co_await UserDao::init(database),
                           test_password_hasher(workers));
         const Credentials credentials{"alice", "example-password"};
         CHECK(co_await users.signup(credentials));
@@ -117,11 +115,10 @@ TEST_CASE(
     "[social]") {
     on_database_loop([]() -> drogon::Task<> {
         auto database = co_await test_support::open_fixture_database_async();
-        const auto users = co_await provision_dao<UserDao>(database);
-        const auto posts = co_await provision_dao<SocialPostDao>(database);
-        const auto comments =
-            co_await provision_dao<SocialCommentDao>(database);
-        const auto likes = co_await provision_dao<SocialLikeDao>(database);
+        const auto users = co_await UserDao::init(database);
+        const auto posts = co_await SocialPostDao::init(database);
+        const auto comments = co_await SocialCommentDao::init(database);
+        const auto likes = co_await SocialLikeDao::init(database);
         const auto alice = co_await users.create({{"alice", "hash"}});
         const auto bob = co_await users.create({{"bob", "hash"}});
         const auto post = co_await posts.create({{alice, "Hello"}});
@@ -156,11 +153,11 @@ TEST_CASE("Search ranks literal active post and username matches independently",
     on_database_loop([]() -> drogon::Task<> {
         auto database = co_await test_support::open_fixture_database_async();
         Workers workers;
-        UserService users(co_await provision_dao<UserDao>(database),
+        UserService users(co_await UserDao::init(database),
                           test_password_hasher(workers));
-        auto posts = co_await provision_dao<SocialPostDao>(database);
-        auto comments = co_await provision_dao<SocialCommentDao>(database);
-        auto likes = co_await provision_dao<SocialLikeDao>(database);
+        auto posts = co_await SocialPostDao::init(database);
+        auto comments = co_await SocialCommentDao::init(database);
+        auto likes = co_await SocialLikeDao::init(database);
         auto& accounts = users.dao();
         const auto exact_user = co_await accounts.create({{"A_%", "hash"}});
         for (int i = 0; i < 6; ++i) {
@@ -216,11 +213,10 @@ TEST_CASE(
     "[social]") {
     on_database_loop([]() -> drogon::Task<> {
         auto database = co_await test_support::open_fixture_database_async();
-        const auto users = co_await provision_dao<UserDao>(database);
-        const auto posts = co_await provision_dao<SocialPostDao>(database);
-        const auto comments =
-            co_await provision_dao<SocialCommentDao>(database);
-        co_await provision_dao<SocialLikeDao>(database);
+        const auto users = co_await UserDao::init(database);
+        const auto posts = co_await SocialPostDao::init(database);
+        const auto comments = co_await SocialCommentDao::init(database);
+        co_await SocialLikeDao::init(database);
         const auto author = co_await users.create({{"author", "hash"}});
         const auto post = co_await posts.create({{author, "parent"}});
         const auto empty = co_await posts.create({{author, "empty"}});

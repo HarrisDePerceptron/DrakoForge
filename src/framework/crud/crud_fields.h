@@ -211,7 +211,7 @@ template <typename Dao, typename... Exclusions> struct ReflectedCrudFields {
     template <std::size_t index>
     static void assign(Record& row, Value<index> value) {
         auto& target = field<index>(row);
-        if constexpr (Traits<index>::has_foreign_key)
+        if constexpr (Traits<index>::foreign_key().has_value())
             Traits<index>::set_key(target, std::move(value));
         else
             Traits<index>::unwrap(target) = std::move(value);

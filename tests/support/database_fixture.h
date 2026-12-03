@@ -8,12 +8,6 @@
 
 namespace APP_NAMESPACE::test_support {
 
-template <typename Dao>
-drogon::Task<Dao> provision_dao(DatabaseBackendPtr database) {
-    co_await database->provision_table(Dao::describe_table());
-    co_return co_await Dao::init(std::move(database));
-}
-
 inline DatabaseBackendPtr
 open_test_database(const std::filesystem::path& path) {
     return drogon::sync_wait(open_sqlite_database(path));

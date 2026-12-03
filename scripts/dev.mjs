@@ -12,7 +12,7 @@ const npm_inputs = ['package.json', 'package-lock.json'];
 const xmake_inputs = ['xmake.lua', 'xmake-requires.lock'];
 const inputs = [
     ...npm_inputs, ...xmake_inputs, '.clang-format', '.env', 'config.json',
-    'docs', 'migrations', 'public', 'scripts/build_docs.mjs', 'src', 'tests', 'views',
+    'docs', 'public', 'scripts/build_docs.mjs', 'src', 'tests', 'views',
 ];
 const generated = new Set(['public/demo.css', 'public/uploads']);
 const npm_stamp = 'node_modules/.dev-manifests';
@@ -113,17 +113,13 @@ async function rebuild() {
 
     await run('npm', ['run', 'build:css']);
     await run('xmake', ['build', '-j2', 'app_server']);
-    await run('xmake', ['build', '-j2', 'drakoforge']);
-    if (stopping) return;
-
-    if (server) await stop(server);
-    if (stopping) return;
-
-    await run(`build/linux/${arch}/debug/drakoforge`, ['schema', 'apply']);
     if (stopping) return;
 
     const binary = join(binaries, `app_server-${++build_number}`);
     copyFileSync(`build/linux/${arch}/debug/app_server`, binary);
+    if (server) await stop(server);
+    if (stopping) return;
+
     const current = launch(binary);
     server = current;
     void current.done.then((result) => {

@@ -79,40 +79,6 @@ std::string normalize_schema_sql(std::string_view sql) {
     return normalized;
 }
 
-bool equivalent_trigger(const std::string& actual,
-                        const std::string& expected) {
-    auto canonical = [](const std::string& sql) {
-        constexpr std::string_view marker = " AFTER UPDATE OF ";
-        const auto start = sql.find(marker);
-        if (start == std::string::npos)
-            return sql;
-        const auto first = start + marker.size();
-        auto end = first;
-        bool quoted = false;
-        std::vector<std::string> columns;
-        auto column_start = first;
-        for (; end < sql.size(); ++end) {
-            if (sql[end] == '"')
-                quoted = !quoted;
-            if (!quoted && sql.compare(end, 4, " ON ") == 0)
-                break;
-            if (!quoted && sql.compare(end, 2, ", ") == 0) {
-                columns.push_back(sql.substr(column_start, end - column_start));
-                column_start = end + 2;
-            }
-        }
-        if (end == sql.size())
-            return sql;
-        columns.push_back(sql.substr(column_start, end - column_start));
-        std::ranges::sort(columns);
-        auto result = sql.substr(0, first);
-        for (const auto& column : columns)
-            result += column + ", ";
-        return result + sql.substr(end);
-    };
-    return canonical(actual) == canonical(expected);
-}
-
 class SqliteSchema {
   public:
     SqliteSchema(const drogon::orm::DbClientPtr& client, std::string table,
@@ -122,18 +88,24 @@ class SqliteSchema {
           table_(quote_identifier(table_name_)), schema_(std::move(schema)),
           composite_(std::move(composite)) {}
 
-    drogon::Task<> apply(bool provision) const {
-        if (provision) {
-            co_await execute_sql(this->create_table_sql());
-            co_await reconcile_schema(true);
+    drogon::Task<> apply() const {
+        std::string definitions;
+        for (const auto& field : schema_) {
+            if (!definitions.empty())
+                definitions += ", ";
+            definitions += column_definition(field);
         }
+
+        co_await execute_sql("CREATE TABLE IF NOT EXISTS " + table_ + " (" +
+                             definitions + ")");
+        co_await reconcile_schema(true);
         co_await validate_generated_key();
+        co_await create_indexes();
+        co_await create_composite_indexes();
+        co_await create_timestamp_triggers();
         co_await reconcile_schema(false);
         co_await validate_foreign_keys();
         co_await validate_enum_constraints();
-        co_await create_indexes(provision);
-        co_await create_composite_indexes(provision);
-        co_await create_timestamp_triggers(provision);
     }
 
   private:
@@ -164,14 +136,12 @@ class SqliteSchema {
         }
     }
 
-  public:
-    std::vector<std::pair<std::string, std::string>>
-    timestamp_statements() const {
+    drogon::Task<> create_timestamp_triggers() const {
         const auto has_timestamps =
             std::any_of(schema_.begin(), schema_.end(),
                         [](const auto& field) { return field.timestamp; });
         if (!has_timestamps)
-            return {};
+            co_return;
         std::string key, update_columns;
         for (const auto& field : schema_) {
             if (field.timestamp)
@@ -184,88 +154,39 @@ class SqliteSchema {
         }
         const auto prefix = "app_ts_" + table_name_ + "_";
         const auto stamp = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
-        std::vector<std::pair<std::string, std::string>> statements;
         for (const bool insert : {true, false}) {
             const auto name = prefix + (insert ? "insert" : "update");
+            const auto existing =
+                co_await execute_sql("SELECT tbl_name FROM sqlite_schema WHERE "
+                                     "type = 'trigger' AND name = ?",
+                                     name);
+            if (!existing.empty() &&
+                existing[0][0].as<std::string>() != table_name_)
+                schema_error("invalid trigger " + name);
+            co_await execute_sql("DROP TRIGGER IF EXISTS " +
+                                 quote_identifier(name));
             const auto event =
                 insert ? std::string("INSERT") : "UPDATE OF " + update_columns;
             const auto assignments =
                 (insert ? std::string("created_at = ") + stamp + ", " : "") +
                 "updated_at = " + stamp;
-            const auto statement =
+            co_await execute_sql(
                 "CREATE TRIGGER " + quote_identifier(name) + " AFTER " + event +
                 " ON " + table_ + " BEGIN UPDATE " + table_ + " SET " +
-                assignments + " WHERE " + key + " = NEW." + key + "; END";
-            statements.emplace_back(name, statement);
-        }
-        return statements;
-    }
-
-    std::string create_table_sql() const {
-        std::string definitions;
-        for (const auto& field : schema_) {
-            if (!definitions.empty())
-                definitions += ", ";
-            definitions += column_definition(field);
-        }
-
-        return "CREATE TABLE IF NOT EXISTS " + table_ + " (" + definitions +
-               ")";
-    }
-
-    static std::string index_name(std::string_view table,
-                                  const DatabaseColumn& column) {
-        return "idx_" + std::to_string(table.size()) + "_" +
-               std::string(table) + "_" + column.name;
-    }
-
-    static std::string index_sql(std::string_view table,
-                                 const DatabaseColumn& column) {
-        return "CREATE INDEX IF NOT EXISTS " +
-               quote_identifier(index_name(table, column)) + " ON " +
-               quote_identifier(table) + " (" + quote_identifier(column.name) +
-               (column.index_descending ? " DESC)" : ")");
-    }
-
-  private:
-    drogon::Task<> create_timestamp_triggers(bool provision) const {
-        const auto statements = this->timestamp_statements();
-        if (!provision && statements.empty()) {
-            const auto prefix = "app_ts_" + table_name_ + "_";
-            const auto triggers = co_await execute_sql(
-                "SELECT name FROM sqlite_schema WHERE type = 'trigger' "
-                "AND tbl_name = ? AND name IN (?, ?)",
-                table_name_, prefix + "insert", prefix + "update");
-            if (!triggers.empty())
-                schema_error("unexpected managed timestamp trigger");
-        }
-        for (const auto& [name, statement] : statements) {
-            const auto existing =
-                co_await execute_sql("SELECT tbl_name, sql FROM sqlite_schema "
-                                     "WHERE type = 'trigger' AND name = ?",
-                                     name);
-            if (!existing.empty() &&
-                existing[0][0].as<std::string>() != table_name_)
-                schema_error("invalid trigger " + name);
-            if (provision) {
-                co_await execute_sql("DROP TRIGGER IF EXISTS " +
-                                     quote_identifier(name));
-                co_await execute_sql(statement);
-            } else if (existing.empty() ||
-                       !equivalent_trigger(existing[0][1].as<std::string>(),
-                                           statement)) {
-                schema_error("missing or incompatible trigger " + name);
-            }
+                assignments + " WHERE " + key + " = NEW." + key + "; END");
         }
     }
 
-    drogon::Task<> create_indexes(bool provision) const {
+    drogon::Task<> create_indexes() const {
         for (const auto& column : schema_) {
             if (!column.indexed || column.primary || column.unique)
                 continue;
-            const auto index = index_name(table_name_, column);
-            if (provision)
-                co_await execute_sql(index_sql(table_name_, column));
+            const auto index = "idx_" + std::to_string(table_name_.size()) +
+                               "_" + table_name_ + "_" + column.name;
+            co_await execute_sql("CREATE INDEX IF NOT EXISTS " +
+                                 quote_identifier(index) + " ON " + table_ +
+                                 " (" + quote_identifier(column.name) +
+                                 (column.index_descending ? " DESC)" : ")"));
             const auto indexes =
                 co_await execute_sql("SELECT [unique], partial FROM "
                                      "pragma_index_list(?) WHERE name = ?",
@@ -312,12 +233,10 @@ class SqliteSchema {
         co_return false;
     }
 
-    drogon::Task<> create_composite_indexes(bool provision) const {
+    drogon::Task<> create_composite_indexes() const {
         for (const auto& columns : composite_) {
             if (co_await has_composite_index(columns))
                 continue;
-            if (!provision)
-                schema_error("missing composite unique index");
             std::string index =
                 "uq_" + std::to_string(table_name_.size()) + "_" + table_name_;
             std::string keys;
@@ -364,7 +283,6 @@ class SqliteSchema {
         }
     }
 
-  public:
     static std::string column_definition(const DatabaseColumn& field) {
         auto definition = quote_identifier(field.name) + " " +
                           std::string(sqlite_type(field.type));
@@ -388,7 +306,6 @@ class SqliteSchema {
         return definition;
     }
 
-  private:
     drogon::Task<> validate_foreign_keys() const {
         const auto constraints = co_await execute_sql(
             "SELECT [from], [table], [to], on_update, on_delete, seq FROM "
@@ -434,10 +351,10 @@ class SqliteSchema {
     }
 
     drogon::Task<> reconcile_schema(bool add_missing) const {
-        const auto columns = co_await execute_sql(
-            "SELECT name, upper(type), [notnull], pk, "
-            "dflt_value, hidden FROM pragma_table_xinfo(?)",
-            table_name_);
+        const auto columns =
+            co_await execute_sql("SELECT name, upper(type), [notnull], pk, "
+                                 "dflt_value FROM pragma_table_info(?)",
+                                 table_name_);
         for (const auto& column : columns) {
             const auto name = column[0].template as<std::string>();
             if (std::none_of(schema_.begin(), schema_.end(),
@@ -482,8 +399,7 @@ class SqliteSchema {
                 (*actual)[2].template as<int>() != !expected.nullable ||
                 (*actual)[3].template as<int>() != expected.primary ||
                 unique != (expected.unique && !expected.primary) ||
-                actual_default != sqlite_default(expected) ||
-                (*actual)[5].template as<int>() != 0) {
+                actual_default != sqlite_default(expected)) {
                 schema_error("column " + expected.name);
             }
         }
@@ -553,19 +469,9 @@ class SqliteBackend final : public DatabaseBackend {
     }
 
     drogon::Task<> transaction(TransactionCallback work) override {
-        co_await this->run_transaction(std::move(work), false);
-    }
-
-    drogon::Task<> read_transaction(TransactionCallback work) override {
-        co_await this->run_transaction(std::move(work), true);
-    }
-
-  private:
-    drogon::Task<> run_transaction(TransactionCallback work, bool read_only) {
         const auto lock = co_await gate_.scoped_lock();
         const auto& connection = client();
-        co_await detail::execute_on(connection,
-                                    read_only ? "BEGIN" : "BEGIN IMMEDIATE");
+        co_await detail::execute_on(connection, "BEGIN IMMEDIATE");
 
         SqliteTransaction tx(*this);
         std::exception_ptr failure;
@@ -589,7 +495,6 @@ class SqliteBackend final : public DatabaseBackend {
         }
     }
 
-  public:
     drogon::Task<> savepoint(const DaoTransaction& tx,
                              BatchCallback work) override {
         if (std::addressof(tx.backend()) != this) {
@@ -623,21 +528,13 @@ class SqliteBackend final : public DatabaseBackend {
         }
     }
 
-    drogon::Task<> validate_table(const DaoTransaction& tx,
-                                  const TableSchema& table) const override {
-        if (&tx.backend() != this)
-            throw std::invalid_argument(
-                "Schema and transaction must use the same database");
-        const SqliteSchema schema(tx.client(), table.name, table.columns,
-                                  table.composite);
-        co_await schema.apply(false);
-    }
-
-    drogon::Task<> provision_table(const TableSchema& table) override {
-        co_await this->transaction([&](DaoTransaction& tx) -> drogon::Task<> {
-            const SqliteSchema schema(tx.client(), table.name, table.columns,
-                                      table.composite);
-            co_await schema.apply(true);
+    drogon::Task<> initialize_table(std::string table,
+                                    std::vector<DatabaseColumn> columns,
+                                    CompositeUniqueness composite) override {
+        co_await transaction([&](DaoTransaction& tx) -> drogon::Task<> {
+            const SqliteSchema schema(tx.client(), std::move(table),
+                                      std::move(columns), std::move(composite));
+            co_await schema.apply();
         });
     }
 
@@ -687,56 +584,6 @@ open_sqlite_database(std::filesystem::path path) {
             "could not enable SQLite foreign key enforcement");
     }
     co_return std::make_shared<SqliteBackend>(std::move(client));
-}
-
-namespace detail {
-
-std::vector<std::string> sqlite_schema_sql(const TableSchema& table,
-                                           bool create) {
-    const drogon::orm::DbClientPtr unused;
-    const SqliteSchema schema(unused, table.name, table.columns,
-                              table.composite);
-    std::vector<std::string> sql;
-    if (create) {
-        auto statement = schema.create_table_sql();
-        statement.replace(0,
-                          std::string_view("CREATE TABLE IF NOT EXISTS").size(),
-                          "CREATE TABLE");
-        sql.push_back(std::move(statement));
-        for (const auto& columns : table.composite) {
-            std::string keys;
-            for (const auto& column : columns) {
-                if (!keys.empty())
-                    keys += ", ";
-                keys += quote_identifier(column);
-            }
-            std::string index =
-                "uq_" + std::to_string(table.name.size()) + "_" + table.name;
-            for (const auto& column : columns)
-                index += "_" + std::to_string(column.size()) + "_" + column;
-            sql.push_back("CREATE UNIQUE INDEX " + quote_identifier(index) +
-                          " ON " + quote_identifier(table.name) + " (" + keys +
-                          ")");
-        }
-    }
-    for (const auto& column : table.columns) {
-        if (column.indexed && !column.primary && !column.unique && create)
-            sql.push_back(SqliteSchema::index_sql(table.name, column));
-    }
-    for (const auto& [name, statement] : schema.timestamp_statements()) {
-        if (!create)
-            sql.push_back("DROP TRIGGER " + quote_identifier(name));
-        sql.push_back(statement);
-    }
-    return sql;
-}
-
-std::string sqlite_add_column(std::string_view table,
-                              const DatabaseColumn& column) {
-    return "ALTER TABLE " + quote_identifier(table) + " ADD COLUMN " +
-           SqliteSchema::column_definition(column);
-}
-
 }
 
 }

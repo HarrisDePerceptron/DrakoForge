@@ -8,12 +8,9 @@ template <typename Record, typename Derived, DaoOptions options>
 auto BaseDao<Record, Derived, options>::init(DatabaseBackendPtr database)
     -> drogon::Task<Dao> {
     Dao dao(std::move(database));
-    const auto table = describe_table();
-    const auto& backend = static_cast<BaseDao&>(dao).database_;
-    co_await backend->read_transaction(
-        [&](DaoTransaction& tx) -> drogon::Task<> {
-            co_await backend->validate_table(tx, table);
-        });
+    auto& base = static_cast<BaseDao&>(dao);
+    co_await base.database_->initialize_table(
+        base.table_name_, std::move(base.schema_), composite_uniqueness());
     co_return std::move(dao);
 }
 
@@ -23,11 +20,11 @@ BaseDao<Record, Derived, options>::BaseDao(DatabaseBackendPtr database)
       table_(detail::quote_identifier(table_name_)) {
     if (!database_)
         throw std::invalid_argument("DAO requires a database backend");
-    const auto schema = build_schema(indices_);
+    build_schema(indices_);
     std::string projection, columns, placeholders, assignments, key_parameter;
     std::size_t insert_index = 0, update_index = 0;
     std::size_t flag_index = names_.size() + Record::generated_id;
-    for (const auto& field : schema) {
+    for (const auto& field : schema_) {
         const auto column = detail::quote_identifier(field.name);
         if (!projection.empty())
             projection += ", ";
@@ -111,13 +108,12 @@ auto BaseDao<Record, Derived, options>::composite_uniqueness()
 
 template <typename Record, typename Derived, DaoOptions options>
 template <std::size_t index>
-auto BaseDao<Record, Derived, options>::add_field(
-    std::vector<DatabaseColumn>& columns) -> void {
+auto BaseDao<Record, Derived, options>::add_field() -> void {
     constexpr auto name = names_[index];
     static_assert(name != "deleted_at" && !timestamp_name(name) &&
                       (!Record::generated_id || name != "id"),
                   "reserved DAO fields are inherited");
-    static_assert(!Traits<index>::has_foreign_key || !Traits<index>::primary,
+    static_assert(!Traits<index>::foreign_key() || !Traits<index>::primary,
                   "foreign fields cannot be primary keys");
     auto field =
         DatabaseColumn{std::string(name),
@@ -138,20 +134,19 @@ auto BaseDao<Record, Derived, options>::add_field(
     if (field.foreign_key && field.default_value) {
         throw std::invalid_argument("foreign fields cannot declare a default");
     }
-    columns.push_back(std::move(field));
+    schema_.push_back(std::move(field));
 }
 
 template <typename Record, typename Derived, DaoOptions options>
 template <std::size_t... index>
 auto BaseDao<Record, Derived, options>::build_schema(
-    std::index_sequence<index...>) -> std::vector<DatabaseColumn> {
-    std::vector<DatabaseColumn> columns;
-    (add_field<index>(columns), ...);
+    std::index_sequence<index...>) -> void {
+    (add_field<index>(), ...);
     if constexpr (Record::generated_id) {
-        columns.push_back(
+        schema_.push_back(
             {"id", ColumnType::integer, false, true, false, false, {}, true});
     }
-    columns.push_back(
+    schema_.push_back(
         {"deleted_at", ColumnType::datetime, true, false, false, false, {}});
     if constexpr (options.timestamps) {
         for (const auto name : timestamp_names_) {
@@ -165,16 +160,9 @@ auto BaseDao<Record, Derived, options>::build_schema(
                                  false,
                                  true};
             field.index_descending = true;
-            columns.push_back(std::move(field));
+            schema_.push_back(std::move(field));
         }
     }
-    return columns;
-}
-
-template <typename Record, typename Derived, DaoOptions options>
-auto BaseDao<Record, Derived, options>::describe_table() -> TableSchema {
-    return {std::string(Fields::table_name), build_schema(indices_),
-            composite_uniqueness()};
 }
 
 }

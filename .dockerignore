@@ -9,8 +9,6 @@
 !src/**
 !tests/
 !tests/**
-!migrations/
-!migrations/**
 !docs/
 !docs/*.md
 !views/

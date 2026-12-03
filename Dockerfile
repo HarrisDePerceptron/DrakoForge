@@ -79,19 +79,13 @@ COPY docs ./docs
 COPY scripts/build_docs.mjs ./scripts/build_docs.mjs
 COPY src ./src
 COPY views ./views
-COPY migrations ./migrations
 RUN xmake build -j2 app_server \
-    && xmake build -j2 drakoforge \
-    && xmake run drakoforge schema check \
     && if [ "$ENABLE_POSTGRESQL" = y ]; then \
         xmake install -o /out --bindir=. --headers=n app_server \
-        && xmake install -o /out --bindir=. --headers=n drakoforge \
-        && strip /out/app_server /out/drakoforge; \
+        && strip /out/app_server; \
     else \
-        install -Dm755 -s build/linux/*/release/app_server /out/app_server \
-        && install -Dm755 -s build/linux/*/release/drakoforge /out/drakoforge; \
+        install -Dm755 -s build/linux/*/release/app_server /out/app_server; \
     fi \
-    && cp -R migrations /out/migrations \
     && install -Dm644 "$(g++ -print-file-name=libstdc++.so.6)" /out/lib/libstdc++.so.6 \
     && strip --strip-unneeded /out/lib/libstdc++.so.6
 

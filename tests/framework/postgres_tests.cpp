@@ -12,7 +12,6 @@
 
 namespace {
 using namespace APP_NAMESPACE;
-using APP_NAMESPACE::test_support::provision_dao;
 using test_support::run_on_event_loop;
 
 TEST_CASE(
@@ -35,7 +34,7 @@ TEST_CASE(
               .empty());
     client->execSqlSync("ALTER TABLE indexed_records DROP COLUMN obsolete");
 
-    const auto dao = drogon::sync_wait(provision_dao<IndexedDao>(database));
+    const auto dao = drogon::sync_wait(IndexedDao::init(database));
     const auto original = drogon::sync_wait(dao.find_by_id(7).collect());
     REQUIRE(original);
     CHECK(original->category.value == "original");
@@ -50,8 +49,7 @@ TEST_CASE("PostgreSQL validates enum checks on creation and reopening",
         SKIP("Requires a disposable PostgreSQL database");
 
     const auto database = test_support::open_fixture_database();
-    const auto dao =
-        drogon::sync_wait(provision_dao<StatusDao<PostStatus>>(database));
+    const auto dao = drogon::sync_wait(StatusDao<PostStatus>::init(database));
     const auto id = drogon::sync_wait(dao.create({{"new"}}));
     const auto record = drogon::sync_wait(dao.find_by_id(id).collect());
     REQUIRE(record);
@@ -68,7 +66,7 @@ TEST_CASE("PostgreSQL reopens compatible tables in a read-only transaction",
         SKIP("Requires a disposable PostgreSQL database");
 
     const auto database = test_support::open_fixture_database();
-    drogon::sync_wait(provision_dao<UserDao>(database));
+    drogon::sync_wait(UserDao::init(database));
     database->client()->execSqlSync("SET default_transaction_read_only = on");
     CHECK_NOTHROW(drogon::sync_wait(UserDao::init(database)));
 }
@@ -80,7 +78,7 @@ TEST_CASE("PostgreSQL rejects incompatible uniqueness and timestamp objects",
 
     const auto database = test_support::open_fixture_database();
     const auto& client = database->client();
-    drogon::sync_wait(provision_dao<UserDao>(database));
+    drogon::sync_wait(UserDao::init(database));
     SECTION("Unexpected uniqueness") {
         client->execSqlSync("CREATE UNIQUE INDEX ON users (password_hash)");
         CHECK_THROWS_WITH(drogon::sync_wait(UserDao::init(database)),
@@ -103,7 +101,7 @@ TEST_CASE("PostgreSQL rejects incompatible uniqueness and timestamp objects",
                             "RETURN NULL; END; $$");
         CHECK_THROWS_WITH(drogon::sync_wait(UserDao::init(database)),
                           Catch::Matchers::ContainsSubstring(
-                              "missing managed timestamp trigger"));
+                              "timestamp function name is already in use"));
         CHECK(client
                   ->execSqlSync("SELECT prosrc FROM pg_proc WHERE oid = "
                                 "'_drakoforge_ts_users()'::regprocedure")[0][0]
@@ -124,9 +122,9 @@ TEST_CASE("PostgreSQL initializes the same schema from concurrent clients",
     const auto second = drogon::sync_wait(open_postgres_database(
         std::string(connection) + " options='-c search_path=" + schema + "'"));
     auto initialization = std::async(std::launch::async, [&] {
-        return drogon::sync_wait(provision_dao<UserDao>(first));
+        return drogon::sync_wait(UserDao::init(first));
     });
-    CHECK_NOTHROW(drogon::sync_wait(provision_dao<UserDao>(second)));
+    CHECK_NOTHROW(drogon::sync_wait(UserDao::init(second)));
     CHECK_NOTHROW(initialization.get());
 }
 
@@ -153,7 +151,7 @@ TEST_CASE("PostgreSQL reopens a schema as a restricted serving role",
     if (!can_create_role)
         SKIP("Requires a PostgreSQL test role that can create roles");
 
-    drogon::sync_wait(provision_dao<UserDao>(database));
+    drogon::sync_wait(UserDao::init(database));
     const auto schema =
         client->execSqlSync("SELECT current_schema()")[0][0].as<std::string>();
     const auto qualified_schema = detail::quote_identifier(schema);
@@ -190,7 +188,7 @@ TEST_CASE("PostgreSQL DAO errors carry the original SQLSTATE", "[postgres]") {
         SKIP("Requires a disposable PostgreSQL database");
 
     const auto database = test_support::open_fixture_database();
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
+    const auto users = drogon::sync_wait(UserDao::init(database));
     drogon::sync_wait(users.create({{"duplicate", "hash"}}));
     const auto request = drogon::HttpRequest::newHttpRequest();
     const auto verify = [&]() -> drogon::Task<> {

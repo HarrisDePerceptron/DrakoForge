@@ -102,14 +102,6 @@ class TestApp {
         if (setenv("APP_JWT_SECRET", std::string(64, '1').c_str(), 1) != 0)
             throw std::runtime_error("Could not set the E2E signing key");
 
-        const auto migration_directory = root_.path() / "migrations";
-        fs::copy(fs::current_path() / "migrations", migration_directory,
-                 fs::copy_options::recursive);
-        fs::create_directories(this->database_path().parent_path());
-        auto database = drogon::sync_wait(this->database());
-        drogon::sync_wait(run_migrations(database, migration_directory,
-                                         app_schema(), MigrationAction::apply));
-
         std::promise<int> stopped;
         auto result = stopped.get_future();
         thread_ = std::thread([this, stopped = std::move(stopped)]() mutable {

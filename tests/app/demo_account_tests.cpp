@@ -18,7 +18,6 @@
 
 namespace {
 using namespace APP_NAMESPACE;
-using APP_NAMESPACE::test_support::provision_dao;
 using test_support::open_test_database;
 using test_support::run_on_event_loop;
 using test_support::TemporaryDirectory;
@@ -31,8 +30,8 @@ bool authenticate(const UserService& users, std::string username,
 }
 
 TEST_CASE("A soft-deleted demo account still counts as existing", "[users]") {
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(
-        test_support::open_fixture_database(":memory:")));
+    const auto users = drogon::sync_wait(
+        UserDao::init(test_support::open_fixture_database(":memory:")));
     CHECK_FALSE(drogon::sync_wait(users.has_demo()));
     REQUIRE(drogon::sync_wait(users.insert_demo("demo", "hash")));
     const auto demo = drogon::sync_wait(users.find_by_username("demo"));
@@ -47,7 +46,7 @@ TEST_CASE(
     "Generated IDs and managed timestamps cover custom demo writes and opt-out",
     "[users]") {
     TemporaryDirectory temporary;
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(
+    const auto users = drogon::sync_wait(UserDao::init(
         open_test_database(temporary.path() / "managed.sqlite3")));
     CHECK(drogon::sync_wait(users.insert_demo("demo", "hash")));
     auto first = drogon::sync_wait(users.find_by_username("demo"));
@@ -96,7 +95,7 @@ TEST_CASE(
     CHECK(drogon::sync_wait(users.delete_by_id(*first->id)));
     CHECK(drogon::sync_wait(users.create({{"next", "hash"}})) > *first->id);
 
-    const auto disabled = drogon::sync_wait(provision_dao<UntimedUserDao>(
+    const auto disabled = drogon::sync_wait(UntimedUserDao::init(
         open_test_database(temporary.path() / "disabled.sqlite3")));
     const auto id = drogon::sync_wait(disabled.create({{"plain", "hash"}}));
     const auto plain = drogon::sync_wait(disabled.find_by_id(id).collect());
@@ -115,7 +114,7 @@ TEST_CASE("SQLite persists only the hashed demo credential", "[users]") {
     TemporaryDirectory temporary;
     const auto path = temporary.path() / "users with spaces.sqlite3";
     const UserService first_run(
-        drogon::sync_wait(provision_dao<UserDao>(open_test_database(path))),
+        drogon::sync_wait(UserDao::init(open_test_database(path))),
         test_password_hasher(workers));
     const auto credentials = run_on_event_loop(first_run.seed_demo());
     REQUIRE(credentials.has_value());
@@ -123,7 +122,7 @@ TEST_CASE("SQLite persists only the hashed demo credential", "[users]") {
     CHECK(credentials->password.size() == 32);
 
     const UserService second_run(
-        drogon::sync_wait(provision_dao<UserDao>(open_test_database(path))),
+        drogon::sync_wait(UserDao::init(open_test_database(path))),
         test_password_hasher(workers));
     CHECK_FALSE(run_on_event_loop(second_run.seed_demo()));
     CHECK(
@@ -145,7 +144,7 @@ TEST_CASE("Configured demo credentials replace a generated account and survive "
     TemporaryDirectory temporary;
     const auto path = temporary.path() / "users.sqlite3";
     const UserService users(
-        drogon::sync_wait(provision_dao<UserDao>(open_test_database(path))),
+        drogon::sync_wait(UserDao::init(open_test_database(path))),
         test_password_hasher(workers));
     const auto previous = run_on_event_loop(users.seed_demo());
     REQUIRE(previous);
@@ -155,7 +154,7 @@ TEST_CASE("Configured demo credentials replace a generated account and survive "
     CHECK(authenticate(users, "test_user", "test_password"));
 
     const UserService reopened(
-        drogon::sync_wait(provision_dao<UserDao>(open_test_database(path))),
+        drogon::sync_wait(UserDao::init(open_test_database(path))),
         test_password_hasher(workers));
     run_on_event_loop(reopened.configure_demo("test_user", "new_password"));
     CHECK_FALSE(authenticate(reopened, "test_user", "test_password"));
@@ -173,7 +172,7 @@ TEST_CASE("Concurrent demo seeding returns credentials to exactly one caller",
     const auto seed = [&] {
         start.arrive_and_wait();
         const UserService users(
-            drogon::sync_wait(provision_dao<UserDao>(open_test_database(path))),
+            drogon::sync_wait(UserDao::init(open_test_database(path))),
             test_password_hasher(workers));
         return run_on_event_loop(users.seed_demo());
     };
@@ -184,7 +183,7 @@ TEST_CASE("Concurrent demo seeding returns credentials to exactly one caller",
     REQUIRE(first_result.has_value() != second_result.has_value());
     const auto& credentials = first_result ? *first_result : *second_result;
     const UserService reopened(
-        drogon::sync_wait(provision_dao<UserDao>(open_test_database(path))),
+        drogon::sync_wait(UserDao::init(open_test_database(path))),
         test_password_hasher(workers));
     CHECK_FALSE(run_on_event_loop(reopened.seed_demo()));
     CHECK(authenticate(reopened, credentials.username, credentials.password));

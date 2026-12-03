@@ -52,7 +52,6 @@ struct AssignmentFields {
 
 namespace {
 using namespace APP_NAMESPACE;
-using APP_NAMESPACE::test_support::provision_dao;
 using namespace std::chrono_literals;
 using test_support::AssignmentFields;
 using test_support::ComposedRecord;
@@ -87,11 +86,10 @@ TEST_CASE("Composite uniqueness prevents duplicate pivot pairs without "
           "replacing the generated ID",
           "[users]") {
     const auto database = test_support::open_fixture_database(":memory:");
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
-    const auto projects =
-        drogon::sync_wait(provision_dao<IndexedDao>(database));
-    const auto memberships = drogon::sync_wait(
-        provision_dao<ConstrainedDao<MembershipFields>>(database));
+    const auto users = drogon::sync_wait(UserDao::init(database));
+    const auto projects = drogon::sync_wait(IndexedDao::init(database));
+    const auto memberships =
+        drogon::sync_wait(ConstrainedDao<MembershipFields>::init(database));
     const auto alice = drogon::sync_wait(users.create({{"alice", "hash"}}));
     const auto bob = drogon::sync_wait(users.create({{"bob", "hash"}}));
     drogon::sync_wait(projects.create({{7, "first"}}));
@@ -104,8 +102,8 @@ TEST_CASE("Composite uniqueness prevents duplicate pivot pairs without "
     CHECK(drogon::sync_wait(memberships.create({{8, alice}})) > id);
     CHECK_THROWS(drogon::sync_wait(memberships.create({{7, alice}})));
 
-    const auto assignments = drogon::sync_wait(
-        provision_dao<ConstrainedDao<AssignmentFields>>(database));
+    const auto assignments =
+        drogon::sync_wait(ConstrainedDao<AssignmentFields>::init(database));
     drogon::sync_wait(assignments.create({{"website", "alice", "owner"}}));
     CHECK_THROWS(drogon::sync_wait(
         assignments.create({{"website", "alice", "editor"}})));
@@ -127,8 +125,8 @@ TEST_CASE("Composite uniqueness rolls back on duplicates and reuses equivalent "
     client->execSqlSync(
         "INSERT INTO assignments (project, person, role) "
         "VALUES ('docs', 'alice', 'editor'), ('build', 'alice', 'editor')");
-    CHECK_THROWS(drogon::sync_wait(
-        provision_dao<ConstrainedDao<AssignmentFields>>(database)));
+    CHECK_THROWS(
+        drogon::sync_wait(ConstrainedDao<AssignmentFields>::init(database)));
     CHECK(client->execSqlSync("SELECT COUNT(*) FROM assignments")[0][0]
               .as<int>() == 2);
     CHECK(
@@ -141,8 +139,8 @@ TEST_CASE("Composite uniqueness rolls back on duplicates and reuses equivalent "
     client->execSqlSync("DELETE FROM assignments WHERE project = 'build'");
     client->execSqlSync("CREATE UNIQUE INDEX existing_assignment ON "
                         "assignments(project, person)");
-    const auto dao = drogon::sync_wait(
-        provision_dao<ConstrainedDao<AssignmentFields>>(database));
+    const auto dao =
+        drogon::sync_wait(ConstrainedDao<AssignmentFields>::init(database));
     const auto indexes = drogon::sync_wait(
         dao.execute_sql("SELECT name FROM pragma_index_list('assignments') "
                         "WHERE [unique] = 1"));
@@ -159,8 +157,8 @@ using ComposedDao = BaseDao<ComposedRecord>;
 TEST_CASE("Nested field annotations preserve uniqueness and foreign loading",
           "[users]") {
     const auto database = open_test_database(":memory:");
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
-    const auto dao = drogon::sync_wait(provision_dao<ComposedDao>(database));
+    const auto users = drogon::sync_wait(UserDao::init(database));
+    const auto dao = drogon::sync_wait(ComposedDao::init(database));
     const auto owner = drogon::sync_wait(users.create({{"owner", "hash"}}));
     const auto id = drogon::sync_wait(dao.create({{{}, owner}}));
     const auto record =
@@ -182,19 +180,17 @@ TEST_CASE("Nested field annotations preserve uniqueness and foreign loading",
           2); // Only the two timestamp indexes are ordinary indexes.
 }
 
-TEST_CASE(
-    "Explicit SQLite provisioning adds nullable foreign columns and rejects "
-    "inconsistent references",
-    "[users]") {
+TEST_CASE("SQLite startup adds nullable foreign columns and rejects "
+          "inconsistent references",
+          "[users]") {
     TemporaryDirectory temporary;
     const auto path = temporary.path() / "relations.sqlite3";
     const auto database = open_test_database(path);
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
-    CHECK_THROWS_WITH(drogon::sync_wait(provision_dao<PostDao>(database)),
+    const auto users = drogon::sync_wait(UserDao::init(database));
+    CHECK_THROWS_WITH(drogon::sync_wait(PostDao::init(database)),
                       "Schema mismatch for posts: invalid foreign key target "
                       "for reviewer_id; explicit migration required");
-    const auto reviewers =
-        drogon::sync_wait(provision_dao<IndexedDao>(database));
+    const auto reviewers = drogon::sync_wait(IndexedDao::init(database));
     const auto author = drogon::sync_wait(users.create({{"author", "hash"}}));
     const auto legacy = drogon::orm::DbClient::newSqlite3Client(
         "filename='" + path.string() + "'", 1);
@@ -204,7 +200,7 @@ TEST_CASE(
         "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL)");
     legacy->execSqlSync(
         "INSERT INTO posts (title, author_id) VALUES ('existing', ?)", author);
-    const auto posts = drogon::sync_wait(provision_dao<PostDao>(database));
+    const auto posts = drogon::sync_wait(PostDao::init(database));
     const auto rows =
         drogon::sync_wait(posts.find()
                               .where<&PostRecord::reviewer_id>(std::nullopt)
@@ -236,25 +232,24 @@ TEST_CASE(
     legacy->execSqlSync("DROP TABLE posts");
     legacy->execSqlSync(
         "CREATE TABLE posts (title TEXT NOT NULL, author_id INTEGER NOT NULL, "
-        "reviewer_id INTEGER, deleted_at TEXT, created_at TEXT, updated_at "
-        "TEXT, id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL)");
+        "reviewer_id INTEGER, id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL)");
     CHECK_THROWS_WITH(drogon::sync_wait(PostDao::init(database)),
                       "Schema mismatch for posts: foreign key for author_id; "
                       "explicit migration required");
 }
 
-TEST_CASE("Explicit provisioning creates annotated SQLite schemas", "[users]") {
+TEST_CASE("Base DAO generates and validates annotated SQLite schemas",
+          "[users]") {
     TemporaryDirectory temporary;
     const auto path = temporary.path() / "schema.sqlite3";
     const auto database = open_test_database(path);
     std::latch start(2);
     auto user_init = std::async(std::launch::async, [&] {
         start.arrive_and_wait();
-        return drogon::sync_wait(provision_dao<UserDao>(database));
+        return drogon::sync_wait(UserDao::init(database));
     });
     start.arrive_and_wait();
-    const auto first_index =
-        drogon::sync_wait(provision_dao<IndexedDao>(database));
+    const auto first_index = drogon::sync_wait(IndexedDao::init(database));
     const auto users = user_init.get();
     CHECK(drogon::sync_wait(users.find().limit(1).collect()).items.empty());
     const auto id =
@@ -277,10 +272,9 @@ TEST_CASE("Explicit provisioning creates annotated SQLite schemas", "[users]") {
             .items.size() == 1);
 }
 
-TEST_CASE(
-    "Explicit provisioning adds eligible columns transactionally and preserves "
-    "removed columns",
-    "[users]") {
+TEST_CASE("Base DAO adds eligible columns transactionally and preserves "
+          "removed columns",
+          "[users]") {
     TemporaryDirectory temporary;
     const auto path = temporary.path() / "upgrade.sqlite3";
     const auto legacy = drogon::orm::DbClient::newSqlite3Client(
@@ -290,12 +284,12 @@ TEST_CASE(
     legacy->execSqlSync("INSERT INTO indexed_records VALUES (7, 'original')");
     legacy->execSqlSync("CREATE TABLE unrelated (category TEXT)");
     const auto database = open_test_database(path);
-    const auto users = drogon::sync_wait(provision_dao<UserDao>(database));
+    const auto users = drogon::sync_wait(UserDao::init(database));
     drogon::sync_wait(users.create({{"unaffected", "hash", std::nullopt}}));
     legacy->execSqlSync(
         "CREATE INDEX idx_15_indexed_records_category ON unrelated (category)");
     CHECK_THROWS_WITH(
-        drogon::sync_wait(provision_dao<IndexedDao>(database)),
+        drogon::sync_wait(IndexedDao::init(database)),
         "Schema mismatch for indexed_records: invalid index "
         "idx_15_indexed_records_category; explicit migration required");
     CHECK(
@@ -307,7 +301,7 @@ TEST_CASE(
                                 .collect()) == 1);
     legacy->execSqlSync("DROP INDEX idx_15_indexed_records_category");
 
-    const auto dao = drogon::sync_wait(provision_dao<IndexedDao>(database));
+    const auto dao = drogon::sync_wait(IndexedDao::init(database));
     const auto original = drogon::sync_wait(dao.find_by_id(7).collect());
     REQUIRE(original);
     CHECK(original->category.value == "original");
@@ -372,8 +366,7 @@ TEST_CASE("Soft deletion on an existing untimed table migrates and rolls back "
     legacy->execSqlSync("INSERT INTO users (username, password_hash) VALUES "
                         "('legacy', 'hash')");
     const auto database = open_test_database(path);
-    const auto users =
-        drogon::sync_wait(provision_dao<UntimedUserDao>(database));
+    const auto users = drogon::sync_wait(UntimedUserDao::init(database));
     const auto migrated = drogon::sync_wait(users.find_by_id(1).collect());
     REQUIRE(migrated);
     CHECK(UserDao::read_roles(*migrated) == std::vector{Role::member});
@@ -407,8 +400,7 @@ TEST_CASE("DAO reflects plain enums and enforces their stored labels",
         "(title TEXT NOT NULL, id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL)");
     database->client()->execSqlSync(
         "INSERT INTO status_records (title) VALUES ('existing')");
-    const auto dao =
-        drogon::sync_wait(provision_dao<StatusDao<PostStatus>>(database));
+    const auto dao = drogon::sync_wait(StatusDao<PostStatus>::init(database));
     auto existing = drogon::sync_wait(dao.find_by_id(1).collect());
     REQUIRE(existing);
     CHECK(existing->status.value == PostStatus::draft);
