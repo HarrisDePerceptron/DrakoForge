@@ -90,7 +90,7 @@ end
 add_requires("drogon v1.9.14", { configs = drogon_configs, system = false })
 add_requires("glaze v7.0.2", "jwt-cpp 0.7.2")
 add_requires("magic_enum v0.9.8")
-add_requires("libsodium", "catch2 3.x")
+add_requires("libsodium", "catch2 3.x", "cli11 v2.7.2")
 
 option("app_namespace")
 set_default("App")
@@ -235,7 +235,7 @@ target("app_server")
 set_kind("binary")
 add_files("src/main.cpp")
 add_rules("drogon.view")
-add_packages("drogon")
+add_packages("drogon", "cli11")
 add_files("views/*.csp")
 if not has_config("docs") then
 	remove_files("views/docs.csp")

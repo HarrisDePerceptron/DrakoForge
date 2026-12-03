@@ -12,7 +12,7 @@
 namespace APP_NAMESPACE {
 
 drogon::Task<TodoServices>
-initialize_todo_services(DatabaseBackendPtr database) {
+initialize_todo_services(const PreparedDatabase& database) {
     auto lists =
         std::make_shared<TodoListService>(co_await TodoListDao::init(database));
     auto items = std::make_shared<TodoItemService>(
@@ -21,7 +21,7 @@ initialize_todo_services(DatabaseBackendPtr database) {
 }
 
 drogon::Task<std::shared_ptr<Services>>
-initialize_services(DatabaseBackendPtr database, const Config& config,
+initialize_services(const PreparedDatabase& database, const Config& config,
                     const ServerRuntime& runtime) {
     auto users = co_await UserDao::init(database);
     auto posts = co_await SocialPostDao::init(database);

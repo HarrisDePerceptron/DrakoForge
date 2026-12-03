@@ -88,16 +88,18 @@ class TestApp {
         // This executable owns its configuration and temporary filesystem.
         for (const auto* name :
              {"APP_SERVER", "APP_TEST_USER", "APP_TEST_PASSWORD",
-              "APP_POSTGRES_CONNECTION"}) {
+              "APP_POSTGRES_CONNECTION", "APP_MIGRATE_ON_STARTUP"}) {
             if (unsetenv(name) != 0)
                 throw std::runtime_error(
                     "Could not clear E2E environment overrides");
         }
         if (const auto* connection = std::getenv("TEST_POSTGRES_CONNECTION");
-            connection && *connection &&
-            setenv("APP_POSTGRES_CONNECTION", connection, 1) != 0) {
-            throw std::runtime_error(
-                "Could not set the E2E database connection");
+            connection && *connection) {
+            if (setenv("APP_POSTGRES_CONNECTION", connection, 1) != 0)
+                throw std::runtime_error(
+                    "Could not set the E2E database connection");
+            if (migrate(root_.path(), MigrationMode::apply) != 0)
+                throw std::runtime_error("Could not prepare the E2E database");
         }
         if (setenv("APP_JWT_SECRET", std::string(64, '1').c_str(), 1) != 0)
             throw std::runtime_error("Could not set the E2E signing key");

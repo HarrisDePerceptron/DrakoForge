@@ -1,0 +1,86 @@
+#pragma once
+
+#include "database_backend.h"
+
+#include <optional>
+#include <span>
+
+namespace APP_NAMESPACE {
+
+class MigrationContext {
+  public:
+    // SQL runs on the migration transaction. Use the backend's parameter
+    // syntax for raw queries and bind values separately.
+    drogon::Task<drogon::orm::Result>
+    execute(std::string sql, std::vector<detail::QueryValue> values = {}) const;
+    drogon::Task<> ensure_nullable_column(std::string table, std::string column,
+                                          ColumnType type) const;
+    drogon::Task<> rename_column(std::string table, std::string from,
+                                 std::string to) const;
+    drogon::Task<> set_not_null(std::string table, std::string column) const;
+    // SQLite replacement definitions are the contents of CREATE TABLE (...).
+    // Each destination column gets its value from the corresponding SELECT
+    // expression. An empty projection copies the existing named columns.
+    drogon::Task<> rebuild_sqlite_table(
+        std::string table, std::string definitions,
+        std::vector<std::pair<std::string, std::string>> projection = {}) const;
+    drogon::orm::ClientType driver() const;
+
+  private:
+    friend class SchemaRunner;
+
+    MigrationContext(const DaoTransaction& tx, std::string schema, bool rebuild)
+        : tx_(tx), schema_(std::move(schema)), rebuild_(rebuild) {}
+
+    std::string qualified(std::string_view table) const;
+    drogon::Task<> copy_sqlite_table(
+        std::string table, std::string definitions,
+        std::vector<std::pair<std::string, std::string>> projection) const;
+
+    const DaoTransaction& tx_;
+    std::string schema_;
+    bool rebuild_;
+};
+
+struct Migration {
+    std::string id;
+    std::function<drogon::Task<>(MigrationContext&)> apply;
+    // SQLite may need to replace a table for changes such as NOT NULL.
+    bool rebuild_sqlite = false;
+};
+
+enum class MigrationMode { apply, validate, status };
+
+struct MigrationReport {
+    std::vector<std::string> changes;
+    std::vector<std::string> issues;
+
+    bool current() const { return changes.empty() && issues.empty(); }
+};
+
+class PreparedDatabase {
+  public:
+    const DatabaseBackendPtr& backend() const { return database_; }
+    void require_table(const TableSchema& table) const;
+
+  private:
+    friend class SchemaRunner;
+
+    PreparedDatabase(DatabaseBackendPtr database,
+                     std::vector<std::pair<std::string, std::string>> tables)
+        : database_(std::move(database)), tables_(std::move(tables)) {}
+
+    DatabaseBackendPtr database_;
+    std::vector<std::pair<std::string, std::string>> tables_;
+};
+
+struct MigrationResult {
+    std::optional<PreparedDatabase> database;
+    MigrationReport report;
+};
+
+drogon::Task<MigrationResult>
+prepare_database(DatabaseBackendPtr database, std::vector<TableSchema> tables,
+                 std::span<const Migration> migrations, MigrationMode mode);
+
+}

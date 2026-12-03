@@ -1,6 +1,6 @@
 # Database & DAOs
 
-A record describes a table. A DAO initializes the schema and exposes coroutine-based queries and writes.
+A record describes a table. The migration runner prepares the schema before DAOs expose coroutine-based queries and writes.
 
 ## Define a record
 
@@ -46,7 +46,7 @@ Projects get generated IDs. Tasks use an assigned `task_key`. The composite
 constraint lets each project have its own task number `1` and prevents two
 tasks in the same project from sharing a number.
 
-For custom queries, derive from `BaseDao<Record, YourDao>` and privately inherit the base constructor with `using BaseDao::BaseDao`. The inherited `init()` awaits schema setup and returns the concrete DAO.
+For custom queries, derive from `BaseDao<Record, YourDao>` and privately inherit the base constructor with `using BaseDao::BaseDao`. The inherited `init()` binds the concrete DAO to a prepared database.
 
 ## Field definition reference
 
@@ -75,18 +75,68 @@ The DAO manages `deleted_at` for soft deletion and maintains `created_at` and
 
 ## Initialize and query
 
-Open the database once during startup and pass it to each DAO. Initialize referenced tables before tables with foreign keys.
+Register managed DAOs in startup code with `framework/db/database_setup.h`, placing referenced tables before tables with foreign keys. The framework opens the configured database and prepares the schema before DAO initialization.
 
 ```cpp
-auto projects = co_await ProjectDao::init(database);
-auto tasks = co_await TaskDao::init(database);
-auto result = co_await projects.find()
+const auto schema = managed_schema<ProjectDao, TaskDao>();
+auto result = co_await prepare_managed_database(
+    {database_path, postgres_connection}, schema, MigrationMode::apply);
+auto projects = co_await ProjectDao::init(*result.database);
+auto tasks = co_await TaskDao::init(*result.database);
+auto page = co_await projects.find()
     .where<&Project::name>("Website")
     .page(PageQuery::numbered(1, 20))
     .collect();
 ```
 
 `find()` returns a builder. Finish it with `.collect()` to retrieve a `PagedResult<T>`. `find_by_id(id).collect()` returns an optional record. List queries omit soft-deleted records by default.
+
+## Evolve a schema
+
+Edit the C++ record to add a table or plain optional field. SQLite startup
+applies these changes by default. PostgreSQL startup validates by default.
+Set `migrate_on_startup` to `false` for a shared SQLite database or to `true`
+for a disposable PostgreSQL development database.
+
+Run these commands from the app root using the usual database configuration.
+
+```sh
+xmake run app_server migrate status
+xmake run app_server migrate
+```
+
+For deployment, run the same commands with the compiled `app_server` binary.
+The migration role needs schema write privileges. A PostgreSQL serving role
+needs read access to `_drakoforge_migrations` and `_drakoforge_schema` as well as
+its normal privileges on app tables. Apply the first managed baseline to
+existing deployments before shipping explicit upgrades.
+
+Register a C++ migration in [the app’s migration list](../src/app/server/server.h)
+when a change needs a rename, backfill, removal, or new constraint. For example,
+after changing the C++ member from `description` to `summary`, register:
+
+```cpp
+Migration{"001_rename_description", [](MigrationContext& db) -> drogon::Task<> {
+    co_await db.rename_column("projects", "description", "summary");
+}}
+```
+
+If the renamed field came from an earlier optional addition, declare it first
+with `ensure_nullable_column`. Use `execute` with bound values for backfills.
+Mark a migration with `.rebuild_sqlite = true` if it uses `set_not_null` or
+`rebuild_sqlite_table`. For an explicit SQLite rebuild, provide the replacement
+definitions and a column projection if values need conversion. SQLite rebuilds
+reject databases with cascading foreign-key actions because foreign-key
+enforcement must be suspended during the copy.
+
+Keep migration definitions in ID order and append new ones after release.
+The database records which IDs ran, its accepted schema, and table changes.
+All changes in one run commit together. A fresh database creates the current
+tables directly and marks earlier IDs as covered by the baseline. Seed
+required reference data through the normal app initialization path.
+
+For rolling deployments, add a compatible field first and remove the old
+field only after the older instances have stopped.
 
 ## Writes and transactions
 
@@ -112,7 +162,8 @@ transaction or `execute_sql(sql, args...)` for a standalone query.
 
 | Operation | Behavior |
 | --- | --- |
-| `init(database)` | Creates or validates the table and applies supported additive schema upgrades. |
+| `init(prepared_database)` | Binds a DAO to its registered schema without running DDL. |
+| `init(database)` | Standalone single-table setup for callers outside the managed startup workflow. |
 | `create(record)` | Inserts a row and returns its primary key. Leave generated IDs empty on insert. |
 | `find().collect()` | Returns `PagedResult<Record>` with `.items`, `.query`, and `.has_more`. Defaults to 100 rows at offset 0. Returns the key and required fields, sorted by newest update when timestamps are enabled and by primary key otherwise. Use `.select<...>()` or `.select_all()` for nullable fields, and `.order_by<Member>(SortDirection::desc)` for descending order. |
 | `find_by_id(id).collect()` | Returns an optional full record. Chain `.with_foreign<Member>(target_dao)` to load selected related records. |

@@ -37,6 +37,16 @@ using BatchCallback = std::function<drogon::Task<>(const DaoTransaction&)>;
 
 using CompositeUniqueness = std::vector<std::vector<std::string>>;
 
+struct TableSchema {
+    std::string name;
+    std::vector<DatabaseColumn> columns;
+    CompositeUniqueness composite;
+};
+
+namespace detail {
+enum class SchemaMode { legacy, apply, validate };
+}
+
 struct RankedTextSearch {
     std::string predicate;
     std::string rank;
@@ -65,6 +75,11 @@ class DatabaseBackend {
     virtual drogon::Task<> initialize_table(std::string table,
                                             std::vector<DatabaseColumn> columns,
                                             CompositeUniqueness composite) = 0;
+    virtual drogon::Task<> migration_transaction(bool write, bool rebuild,
+                                                 TransactionCallback work) = 0;
+    virtual drogon::Task<> reconcile_table(const DaoTransaction& tx,
+                                           const TableSchema& table,
+                                           detail::SchemaMode mode) = 0;
     virtual std::optional<std::reference_wrapper<drogon::Mutex>>
     query_gate() const {
         return std::nullopt;

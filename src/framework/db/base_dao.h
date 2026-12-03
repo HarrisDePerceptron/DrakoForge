@@ -1,6 +1,7 @@
 #pragma once
 
 #include "database_backend.h"
+#include "migrations.h"
 #include "dao_record.h"
 #include "dao_predicate.h"
 #include "framework/support/pagination.h"
@@ -439,6 +440,8 @@ class BaseDao {
                 Args&&... args) const&& = delete;
 
     static drogon::Task<Dao> init(DatabaseBackendPtr database);
+    static drogon::Task<Dao> init(const PreparedDatabase& database);
+    static TableSchema schema(const DatabaseBackendPtr& database);
 
     BaseDao(const BaseDao&) = delete;
     BaseDao& operator=(const BaseDao&) = delete;

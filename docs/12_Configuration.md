@@ -140,8 +140,11 @@ ignored `.env` file. Use PostgreSQL keyword/value connection settings, such
 as `host=127.0.0.1 port=5432 dbname=drakoforge user=drakoforge`. The database
 role that initializes or upgrades the schema needs DDL privileges. Once
 the schema matches, a serving role can reopen it with schema usage and the
-normal table and sequence permissions. Keep passwords
-out of tracked files. The adapter initializes tables during startup.
+normal table and sequence permissions, plus SELECT access to the framework’s
+migration history and schema tables. Keep passwords out of tracked files.
+Run `app_server migrate` before starting the app with PostgreSQL. Set
+`APP_MIGRATE_ON_STARTUP=true` for a disposable PostgreSQL development database,
+or `APP_MIGRATE_ON_STARTUP=false` to require a migration step for SQLite.
 Existing SQLite data stays in the SQLite database.
 
 Drogon 1.9.14 supplies PostgreSQL SQLSTATE for server-reported query errors.

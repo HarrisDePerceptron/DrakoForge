@@ -5,7 +5,7 @@
 #include "app/services/social_service.h"
 #include "app/services/todo_service.h"
 #include "app/services/user_service.h"
-#include "framework/db/database_backend.h"
+#include "framework/db/migrations.h"
 
 #include <memory>
 
@@ -20,7 +20,7 @@ struct TodoServices {
 };
 
 drogon::Task<TodoServices>
-initialize_todo_services(DatabaseBackendPtr database);
+initialize_todo_services(const PreparedDatabase& database);
 
 struct Services {
     UserService users;
@@ -29,7 +29,7 @@ struct Services {
 };
 
 drogon::Task<std::shared_ptr<Services>>
-initialize_services(DatabaseBackendPtr database, const Config& config,
+initialize_services(const PreparedDatabase& database, const Config& config,
                     const ServerRuntime& runtime);
 
 }
