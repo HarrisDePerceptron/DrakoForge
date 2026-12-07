@@ -2,7 +2,8 @@
 
 #include "user_records.h"
 #include "framework/db/base_dao.h"
-
+#include <optional>
+#include <string>
 namespace APP_NAMESPACE {
 
 struct TodoListFields {
@@ -10,6 +11,7 @@ struct TodoListFields {
 
     Indexed<RequiredForeign<UserRecord>> owner_id;
     std::string title;
+    std::optional<std::string> new_field;
 };
 using TodoList = DaoRecord<TodoListFields>;
 

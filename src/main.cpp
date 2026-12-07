@@ -15,13 +15,27 @@ int main(int argc, char* argv[]) {
     auto* status =
         migrations->add_subcommand("status", "Show database migration status");
 
+    auto* adopt = migrations->add_subcommand(
+        "adopt",
+        "Record matching SQL history for an existing local SQLite database");
+    bool yes = false;
+    auto* approve = migrations->add_flag(
+        "--yes", yes, "Confirm the reviewed migration batch");
+    status->excludes(approve);
+    adopt->excludes(approve);
+
     try {
         cli.parse(argc, argv);
         const auto root = std::filesystem::current_path();
+        if (adopt->parsed())
+            return APP_NAMESPACE::migrate(root,
+                                          APP_NAMESPACE::MigrationMode::adopt);
         if (migrations->parsed())
             return APP_NAMESPACE::migrate(
-                root, status->parsed() ? APP_NAMESPACE::MigrationMode::status
-                                       : APP_NAMESPACE::MigrationMode::apply);
+                root,
+                status->parsed() ? APP_NAMESPACE::MigrationMode::status
+                                 : APP_NAMESPACE::MigrationMode::apply,
+                yes);
         return APP_NAMESPACE::serve(root);
     } catch (const CLI::ParseError& error) {
         return cli.exit(error) == 0 ? 0 : 2;

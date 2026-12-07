@@ -1,6 +1,6 @@
 #pragma once
 
-#include "migrations.h"
+#include "sql_migrations.h"
 
 #include <filesystem>
 #include <optional>
@@ -19,18 +19,23 @@ using TableSchemaFactory = TableSchema (*)(const DatabaseBackendPtr&);
 struct ManagedSchema {
     std::vector<TableSchemaFactory> tables;
     std::vector<Migration> migrations;
+    std::span<const MigrationFile> files;
+    bool sql_managed = false;
+
+    bool uses_sql() const { return sql_managed || !files.empty(); }
 };
 
 template <typename... Daos>
 ManagedSchema managed_schema(std::vector<Migration> migrations = {}) {
-    return {{&Daos::schema...}, std::move(migrations)};
+    return {{&Daos::schema...}, std::move(migrations), {}};
 }
 
-drogon::Task<MigrationResult>
-prepare_managed_database(DatabaseTarget target, const ManagedSchema& schema,
-                         MigrationMode mode);
+drogon::Task<MigrationResult> prepare_managed_database(
+    DatabaseTarget target, const ManagedSchema& schema, MigrationMode mode,
+    std::filesystem::path source_migrations = {},
+    std::optional<std::vector<std::string>> approved = std::nullopt);
 
 int run_migration_command(DatabaseTarget target, const ManagedSchema& schema,
-                          MigrationMode mode);
+                          MigrationMode mode, bool yes = false);
 
 }

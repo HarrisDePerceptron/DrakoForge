@@ -93,50 +93,64 @@ auto page = co_await projects.find()
 
 ## Evolve a schema
 
-Edit the C++ record to add a table or plain optional field. SQLite startup
-applies these changes by default. PostgreSQL startup validates by default.
-Set `migrate_on_startup` to `false` for a shared SQLite database or to `true`
-for a disposable PostgreSQL development database.
+In a development checkout, add a plain optional field to a record and start
+the app. The framework replays the SQL history on a disposable SQLite
+database, generates an addition for the new field, and applies it locally.
+Commit the record change and its generated SQL file together. Generated
+additions cover nullable columns without defaults, indexes, or constraints.
 
-Run these commands from the app root using the usual database configuration.
+Keep forward migrations in `src/app/migrations/`. Use a sortable 14-digit
+sequence followed by a description. Use one `.sql` file for portable SQL, or
+pair `.sqlite.sql` and `.postgres.sql` files with the same stem. For example:
+
+```sql
+-- 00000000000002_rename_post_summary.sql
+ALTER TABLE "social_posts" RENAME COLUMN "summary" TO "excerpt";
+```
+
+Write SQL explicitly for renames, new tables, constraints, backfills, and
+removals. Add or replace a declared `Indexed` index in the SQL migration.
+On SQLite, use the DAO index name `idx_<table-name-length>_<table>_<column>`.
+Ordinary multi-column unique indexes on managed tables must match a
+`CompositeUnique` declaration, including indexes with custom names. Drop
+the previous index in the migration when removing or replacing its declaration.
+End statements with semicolons and let the runner control the transaction. A SQLite rebuild can use the `.sqlite.rebuild.sql` suffix on
+its SQLite variant. The script must preserve dependent objects and generated
+ID state. The runner verifies foreign keys and rejects rebuild batches that
+would disable cascading foreign-key actions.
+
+Run the commands from the app root using the normal database configuration.
 
 ```sh
 xmake run app_server migrate status
 xmake run app_server migrate
 ```
 
-For deployment, run the same commands with the compiled `app_server` binary.
-The migration role needs schema write privileges. A PostgreSQL serving role
-needs read access to `_drakoforge_migrations` and `_drakoforge_schema` as well as
-its normal privileges on app tables. Apply the first managed baseline to
-existing deployments before shipping explicit upgrades.
+The status command shows pending files. If the batch includes reviewed SQL,
+the migration command asks for confirmation once. Use `migrate --yes` in an
+approved noninteractive deployment. Work with a migration role that has
+schema write privileges. The serving role needs read access to the schema
+and migration history tables in addition to its normal application access.
 
-Register a C++ migration in [the app’s migration list](../src/app/server/server.h)
-when a change needs a rename, backfill, removal, or new constraint. For example,
-after changing the C++ member from `description` to `summary`, register:
+The deployed app uses the SQL files embedded at build time. PostgreSQL startup
+validates the schema by default. Set `migrate_on_startup` to `false` for shared
+SQLite databases.
 
-```cpp
-Migration{"001_rename_description", [](MigrationContext& db) -> drogon::Task<> {
-    co_await db.rename_column("projects", "description", "summary");
-}}
-```
+When a development checkout has no migration files and its database is
+empty, startup with migrations enabled generates a baseline for SQLite and PostgreSQL
+from the current records. Commit the SQL and fingerprint files together.
+An existing database with no migration files requires its original baseline
+to be restored before startup can proceed.
 
-If the renamed field came from an earlier optional addition, declare it first
-with `ensure_nullable_column`. Use `execute` with bound values for backfills.
-Mark a migration with `.rebuild_sqlite = true` if it uses `set_not_null` or
-`rebuild_sqlite_table`. For an explicit SQLite rebuild, provide the replacement
-definitions and a column projection if values need conversion. SQLite rebuilds
-reject databases with cascading foreign-key actions because foreign-key
-enforcement must be suspended during the copy.
-
-Keep migration definitions in ID order and append new ones after release.
-The database records which IDs ran, its accepted schema, and table changes.
-All changes in one run commit together. A fresh database creates the current
-tables directly and marks earlier IDs as covered by the baseline. Seed
-required reference data through the normal app initialization path.
-
-For rolling deployments, add a compatible field first and remove the old
-field only after the older instances have stopped.
+An existing SQLite database that already contains every routine change can
+record its migration history with `xmake run app_server migrate adopt`.
+The command replays the SQL history in memory and checks the existing schema
+before recording any migration IDs. It leaves application data untouched.
+PostgreSQL baselines generated without a PostgreSQL connection carry record
+fingerprints. Use the baseline release for first-time adoption of an
+existing PostgreSQL database. Applied migration files are immutable. Append a
+forward migration for further changes. For rolling deployments, add a
+replacement first and remove the old field after every older instance stops.
 
 ## Writes and transactions
 

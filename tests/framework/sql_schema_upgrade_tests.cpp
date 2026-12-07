@@ -1,0 +1,630 @@
+#include "framework/db/sql_migrations.h"
+#include "support/database_fixture.h"
+#include "support/temporary_directory.h"
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include <algorithm>
+#include <fstream>
+#include <map>
+
+namespace {
+
+using namespace APP_NAMESPACE;
+using test_support::open_fixture_database;
+using test_support::TemporaryDirectory;
+
+DatabaseColumn field(std::string name, ColumnType type = ColumnType::text,
+                     bool nullable = false) {
+    return {std::move(name), type, nullable, false, false, false, {}};
+}
+
+TableSchema table(std::string name, std::vector<DatabaseColumn> columns,
+                  bool generated = false) {
+    auto id = field("id", ColumnType::integer);
+    id.primary = true;
+    id.generated = generated;
+    columns.insert(columns.begin(), std::move(id));
+    columns.push_back(field("deleted_at", ColumnType::datetime, true));
+    return {std::move(name), std::move(columns), {}};
+}
+
+DatabaseColumn reference(std::string name, std::string_view parent,
+                         std::string_view key = "id",
+                         ColumnType type = ColumnType::integer) {
+    auto column = field(std::move(name), type);
+    column.foreign_key = ForeignKey{parent, key};
+    return column;
+}
+
+class Upgrade {
+  public:
+    explicit Upgrade(std::vector<TableSchema> tables)
+        : database(open_fixture_database()), desired(std::move(tables)) {
+        auto baseline = drogon::sync_wait(generate_local_sql_migrations(
+            files_.path(), {}, desired, this->postgres(), database));
+        REQUIRE(this->run(baseline, desired, MigrationMode::apply).database);
+        for (const auto& entry :
+             std::filesystem::directory_iterator(files_.path())) {
+            std::ifstream file(entry.path(), std::ios::binary);
+            sources_.emplace(
+                entry.path().filename().string(),
+                std::string(std::istreambuf_iterator<char>(file), {}));
+        }
+    }
+
+    bool postgres() const {
+        return database->client()->type() ==
+               drogon::orm::ClientType::PostgreSQL;
+    }
+
+    drogon::orm::Result query(const std::string& sql) const {
+        return database->client()->execSqlSync(sql);
+    }
+
+    std::vector<MigrationFile> sources() const {
+        std::vector<MigrationFile> result;
+        for (const auto& [name, contents] : sources_)
+            result.push_back({name, contents});
+        return result;
+    }
+
+    std::size_t history() const {
+        return this->query("SELECT id FROM _drakoforge_migrations").size();
+    }
+
+    MigrationResult run(const SqlMigrationBatch& batch,
+                        const std::vector<TableSchema>& tables,
+                        MigrationMode mode) const {
+        return drogon::sync_wait(prepare_database(
+            database, tables, batch.migrations, mode, batch.policy));
+    }
+
+    void rejects(const std::vector<TableSchema>& tables,
+                 const std::string& reason, std::string_view sql = {},
+                 bool rebuild = false) {
+        const auto count = this->history();
+        auto batch = this->with_sql(sql, rebuild);
+        const auto preview = this->run(batch, tables, MigrationMode::status);
+        CHECK_FALSE(preview.report.current());
+        batch.policy.approved = preview.report.pending;
+        CHECK_THROWS_WITH(this->run(batch, tables, MigrationMode::apply),
+                          Catch::Matchers::ContainsSubstring(reason));
+        CHECK(this->history() == count);
+        this->current();
+    }
+
+    void apply(std::vector<TableSchema> tables, std::string_view sql,
+               bool rebuild = false) {
+        const auto count = this->history();
+        auto batch = this->with_sql(sql, rebuild);
+        const auto preview = this->run(batch, tables, MigrationMode::status);
+        REQUIRE(preview.report.issues.empty());
+        REQUIRE(preview.report.confirmation_required);
+        batch.policy.approved = preview.report.pending;
+        REQUIRE(this->run(batch, tables, MigrationMode::apply).database);
+        CHECK(this->history() == count + 1);
+        desired = std::move(tables);
+        this->save_sql(sql, rebuild);
+        this->current();
+    }
+
+    void current() const {
+        const auto batch =
+            load_sql_migrations(this->sources(), this->postgres());
+        const auto count = this->history();
+        CHECK(this->run(batch, desired, MigrationMode::validate)
+                  .report.current());
+        CHECK(this->run(batch, desired, MigrationMode::apply).report.current());
+        CHECK(this->history() == count);
+    }
+
+    DatabaseBackendPtr database;
+    std::vector<TableSchema> desired;
+
+  private:
+    SqlMigrationBatch with_sql(std::string_view sql, bool rebuild) const {
+        auto files = this->sources();
+        const std::string prefix = this->next_id();
+        const auto common = prefix + ".sql";
+        const auto sqlite = prefix + ".sqlite.rebuild.sql";
+        const auto pg = prefix + ".postgres.sql";
+        if (rebuild) {
+            REQUIRE_FALSE(this->postgres());
+            files.push_back({sqlite, sql});
+            files.push_back({pg, "SELECT 1;"});
+        } else if (!sql.empty()) {
+            files.push_back({common, sql});
+        }
+        return load_sql_migrations(files, this->postgres());
+    }
+
+    void save_sql(std::string_view sql, bool rebuild) {
+        const auto prefix = this->next_id();
+        if (rebuild) {
+            sources_.emplace(prefix + ".sqlite.rebuild.sql", sql);
+            sources_.emplace(prefix + ".postgres.sql", "SELECT 1;");
+        } else {
+            sources_.emplace(prefix + ".sql", sql);
+        }
+        ++sequence_;
+    }
+
+    std::string next_id() const {
+        auto sequence = std::to_string(sequence_);
+        return std::string(14 - sequence.size(), '0') + sequence +
+               "_test_upgrade";
+    }
+
+    TemporaryDirectory files_;
+    std::map<std::string, std::string> sources_;
+    unsigned sequence_ = 1;
+};
+
+std::string rebuild_items(std::string_view definition, std::string_view value) {
+    return "CREATE TABLE replacement (id INTEGER NOT NULL PRIMARY KEY, value " +
+           std::string(definition) +
+           ", deleted_at TEXT); "
+           "INSERT INTO replacement SELECT id, " +
+           std::string(value) +
+           ", deleted_at FROM items; DROP TABLE items; "
+           "ALTER TABLE replacement RENAME TO items;";
+}
+
+}
+
+TEST_CASE("SQL management does not create a missing declared index",
+          "[sql-migrations]") {
+    Upgrade db({table("items", {field("value")})});
+    db.query("INSERT INTO items(id, value) VALUES (1, 'saved')");
+    auto indexed = db.desired;
+    indexed[0].columns[1].indexed = true;
+
+    TemporaryDirectory checkout;
+    const auto files = db.sources();
+    for (const auto& file : files)
+        std::ofstream(checkout.path() / file.name) << file.contents;
+    CHECK_THROWS(drogon::sync_wait(generate_local_sql_migrations(
+        checkout.path(), files, indexed, db.postgres())));
+    CHECK(std::distance(std::filesystem::directory_iterator(checkout.path()),
+                        std::filesystem::directory_iterator{}) ==
+          static_cast<std::ptrdiff_t>(files.size()));
+    db.rejects(indexed, "index");
+
+    const auto index_query =
+        db.postgres() ? "SELECT indexname FROM pg_indexes WHERE schemaname = "
+                        "current_schema() "
+                        "AND indexname = 'items_value_idx'"
+                      : "SELECT name FROM pragma_index_list('items') WHERE "
+                        "name = 'idx_5_items_value'";
+    CHECK(db.query(index_query).empty());
+    const auto create = db.postgres()
+                            ? "CREATE INDEX items_value_idx ON items(value);"
+                            : "CREATE INDEX idx_5_items_value ON items(value);";
+    db.apply(indexed, create);
+    CHECK(db.query(index_query).size() == 1);
+    CHECK(db.query("SELECT value FROM items")[0][0].as<std::string>() ==
+          "saved");
+
+    indexed[0].columns[1].index_descending = true;
+    db.rejects(indexed, "index");
+    db.apply(indexed, db.postgres()
+                          ? "DROP INDEX items_value_idx; CREATE INDEX "
+                            "items_value_idx ON items(value DESC);"
+                          : "DROP INDEX idx_5_items_value; CREATE INDEX "
+                            "idx_5_items_value ON items(value DESC);");
+}
+
+TEST_CASE("SQL composite uniqueness must match the DAO declaration",
+          "[sql-migrations]") {
+    auto items =
+        table("items", {field("first"), field("second"), field("third")});
+    Upgrade db({items});
+    db.query("INSERT INTO items(id, first, second, third) VALUES (1, 'a', 'b', "
+             "'c')");
+    auto constrained = db.desired;
+    constrained[0].composite = {{"first", "second"}};
+    db.apply(constrained,
+             "CREATE UNIQUE INDEX custom_pair ON items(first, second);");
+    CHECK_THROWS(db.query("INSERT INTO items(id, first, second, third) VALUES "
+                          "(2, 'a', 'b', 'd')"));
+
+    SECTION("Removal needs SQL and then allows duplicates") {
+        db.rejects({items}, "unexpected composite unique index");
+        CHECK_THROWS(db.query("INSERT INTO items(id, first, second, third) "
+                              "VALUES (2, 'a', 'b', 'd')"));
+        db.apply({items}, "DROP INDEX custom_pair;");
+        CHECK_NOTHROW(db.query("INSERT INTO items(id, first, second, third) "
+                               "VALUES (2, 'a', 'b', 'd')"));
+    }
+    SECTION("A replacement cannot leave the original rule behind") {
+        auto replacement = db.desired;
+        replacement[0].composite = {{"first", "third"}};
+        db.rejects(
+            replacement, "unexpected composite unique index",
+            "CREATE UNIQUE INDEX replacement_pair ON items(first, third);");
+        db.apply(
+            replacement,
+            "DROP INDEX custom_pair; "
+            "CREATE UNIQUE INDEX replacement_pair ON items(first, third);");
+        CHECK_NOTHROW(db.query("INSERT INTO items(id, first, second, third) "
+                               "VALUES (2, 'a', 'b', 'd')"));
+        CHECK_THROWS(db.query("INSERT INTO items(id, first, second, third) "
+                              "VALUES (3, 'a', 'e', 'd')"));
+    }
+}
+
+TEST_CASE(
+    "Partial and expression composite indexes stay outside DAO validation",
+    "[sql-migrations]") {
+    Upgrade db({table("items", {field("first"), field("second")})});
+    db.apply(
+        db.desired,
+        "CREATE UNIQUE INDEX partial_pair ON items(first, second) WHERE id > "
+        "0; "
+        "CREATE UNIQUE INDEX expression_pair ON items(lower(first), second);");
+    CHECK_NOTHROW(
+        db.query("INSERT INTO items(id, first, second) VALUES (1, 'a', 'b')"));
+    CHECK_THROWS(
+        db.query("INSERT INTO items(id, first, second) VALUES (2, 'A', 'b')"));
+}
+
+TEST_CASE("SQL can add and remove single-column uniqueness",
+          "[sql-migrations]") {
+    Upgrade db({table("items", {field("value")})});
+    db.query("INSERT INTO items(id, value) VALUES (1, 'a'), (2, 'a')");
+    auto unique = db.desired;
+    unique[0].columns[1].unique = true;
+    const auto create = "CREATE UNIQUE INDEX custom_value ON items(value);";
+    db.rejects(unique, "Migration ", create);
+    CHECK(db.query("SELECT id FROM items").size() == 2);
+    db.query("UPDATE items SET value = 'b' WHERE id = 2");
+    db.apply(unique, create);
+    CHECK_THROWS(db.query("INSERT INTO items(id, value) VALUES (3, 'a')"));
+    unique[0].columns[1].unique = false;
+    db.apply(unique, "DROP INDEX custom_value;");
+    CHECK_NOTHROW(db.query("INSERT INTO items(id, value) VALUES (3, 'a')"));
+}
+
+TEST_CASE(
+    "A reviewed SQL upgrade preserves rows through column and table renames",
+    "[sql-migrations]") {
+    Upgrade db(
+        {table("owners", {field("name")}),
+         table("items", {reference("owner_id", "owners"), field("value")})});
+    db.query("INSERT INTO owners(id, name) VALUES (1, 'owner')");
+    db.query("INSERT INTO items(id, owner_id, value) VALUES (2, 1, 'saved')");
+    auto renamed = db.desired;
+    renamed[0].name = "supervisors";
+    renamed[1].columns[1].foreign_key = ForeignKey{"supervisors", "id"};
+    renamed[1].columns[2].name = "excerpt";
+    db.apply(renamed, "ALTER TABLE owners RENAME TO supervisors; "
+                      "ALTER TABLE items RENAME COLUMN value TO excerpt;");
+    CHECK(db.query("SELECT excerpt FROM items WHERE owner_id = 1")[0][0]
+              .as<std::string>() == "saved");
+    CHECK(db.query("SELECT name FROM supervisors")[0][0].as<std::string>() ==
+          "owner");
+    CHECK_THROWS(db.query(
+        "INSERT INTO items(id, owner_id, excerpt) VALUES (3, 99, 'x')"));
+}
+
+TEST_CASE(
+    "Explicit SQL drops a column and a table while preserving neighboring data",
+    "[sql-migrations]") {
+    Upgrade db({table("items", {field("value"), field("obsolete")}),
+                table("old_items", {field("value")})});
+    db.query(
+        "INSERT INTO items(id, value, obsolete) VALUES (1, 'keep', 'discard')");
+    db.query("INSERT INTO old_items(id, value) VALUES (2, 'discard')");
+    auto next = db.desired;
+    next.pop_back();
+    next[0].columns.erase(next[0].columns.begin() + 2);
+    db.apply(next,
+             "ALTER TABLE items DROP COLUMN obsolete; DROP TABLE old_items;");
+    CHECK(db.query("SELECT value FROM items")[0][0].as<std::string>() ==
+          "keep");
+    CHECK_THROWS(db.query("SELECT obsolete FROM items"));
+    CHECK_THROWS(db.query("SELECT id FROM old_items"));
+}
+
+TEST_CASE("Reviewed SQL backfills and relaxes nullability",
+          "[sql-migrations]") {
+    Upgrade db({table("items", {field("value", ColumnType::text, true)})});
+    db.query("INSERT INTO items(id, value) VALUES (1, NULL), (2, 'keep')");
+    auto next = db.desired;
+    next[0].columns[1].nullable = false;
+    const std::string set =
+        db.postgres() ? "ALTER TABLE items ALTER COLUMN value SET NOT NULL;"
+                      : rebuild_items("TEXT NOT NULL", "value");
+    db.rejects(next, "Migration ", set, !db.postgres());
+    CHECK(db.query("SELECT value FROM items WHERE id = 1")[0][0].isNull());
+    db.apply(next,
+             "UPDATE items SET value = 'filled' WHERE value IS NULL; " + set,
+             !db.postgres());
+    CHECK(db.query("SELECT value FROM items WHERE id = 1")[0][0]
+              .as<std::string>() == "filled");
+    CHECK(db.query("SELECT value FROM items WHERE id = 2")[0][0]
+              .as<std::string>() == "keep");
+    CHECK_THROWS(db.query("INSERT INTO items(id, value) VALUES (3, NULL)"));
+
+    next[0].columns[1].nullable = true;
+    db.apply(next,
+             db.postgres()
+                 ? "ALTER TABLE items ALTER COLUMN value DROP NOT NULL;"
+                 : rebuild_items("TEXT", "value"),
+             !db.postgres());
+    CHECK_NOTHROW(db.query("INSERT INTO items(id, value) VALUES (3, NULL)"));
+}
+
+TEST_CASE("Reviewed SQL converts a column or rolls back invalid data",
+          "[sql-migrations]") {
+    Upgrade db({table("items", {field("value")})});
+    db.query(
+        "INSERT INTO items(id, value) VALUES (1, 'not a number'), (2, '42')");
+    auto next = db.desired;
+    next[0].columns[1].type = ColumnType::integer;
+    const std::string convert =
+        db.postgres()
+            ? "ALTER TABLE items ALTER COLUMN value TYPE BIGINT USING "
+              "value::bigint;"
+            : rebuild_items(
+                  "INTEGER NOT NULL CHECK (typeof(value) = 'integer')",
+                  "value");
+    db.rejects(next, "Migration ", convert, !db.postgres());
+    CHECK(db.query("SELECT CAST(value AS TEXT) FROM items WHERE id = 1")[0][0]
+              .as<std::string>() == "not a number");
+    db.query("UPDATE items SET value = '7' WHERE id = 1");
+    db.apply(next, convert, !db.postgres());
+    CHECK(db.query("SELECT value FROM items WHERE id = 1")[0][0].as<int>() ==
+          7);
+    CHECK(db.query("SELECT value FROM items WHERE id = 2")[0][0].as<int>() ==
+          42);
+}
+
+TEST_CASE("Changing SQL defaults affects new rows while preserving old values",
+          "[sql-migrations]") {
+    Upgrade db({table("items", {field("value", ColumnType::text, true)})});
+    db.query("INSERT INTO items(id, value) VALUES (1, 'keep')");
+    auto next = db.desired;
+    next[0].columns[1].default_value = std::string("first");
+    db.apply(next,
+             db.postgres()
+                 ? "ALTER TABLE items ALTER COLUMN value SET DEFAULT 'first';"
+                 : rebuild_items("TEXT DEFAULT 'first'", "value"),
+             !db.postgres());
+    db.query("INSERT INTO items(id) VALUES (2)");
+
+    next[0].columns[1].default_value = std::string("second");
+    db.apply(next,
+             db.postgres()
+                 ? "ALTER TABLE items ALTER COLUMN value SET DEFAULT 'second';"
+                 : rebuild_items("TEXT DEFAULT 'second'", "value"),
+             !db.postgres());
+    db.query("INSERT INTO items(id) VALUES (3)");
+
+    next[0].columns[1].default_value.reset();
+    db.apply(next,
+             db.postgres()
+                 ? "ALTER TABLE items ALTER COLUMN value DROP DEFAULT;"
+                 : rebuild_items("TEXT", "value"),
+             !db.postgres());
+    db.query("INSERT INTO items(id) VALUES (4)");
+    const auto result = db.query("SELECT value FROM items ORDER BY id");
+    REQUIRE(result.size() == 4);
+    CHECK(result[0][0].as<std::string>() == "keep");
+    CHECK(result[1][0].as<std::string>() == "first");
+    CHECK(result[2][0].as<std::string>() == "second");
+    CHECK(result[3][0].isNull());
+}
+
+TEST_CASE("Nullable SQL generation covers populated tables and both dialects",
+          "[sql-migrations]") {
+    Upgrade db({table("items", {field("value")})});
+    db.query("INSERT INTO items(id, value) VALUES (1, 'keep')");
+    auto next = db.desired;
+    auto& columns = next[0].columns;
+    columns.push_back(field("summary", ColumnType::text, true));
+    columns.push_back(field("count", ColumnType::integer, true));
+    columns.push_back(field("enabled", ColumnType::boolean, true));
+    columns.push_back(field("average", ColumnType::real, true));
+
+    TemporaryDirectory checkout;
+    const auto sources = db.sources();
+    for (const auto& file : sources)
+        std::ofstream(checkout.path() / file.name) << file.contents;
+    const auto generate = [&] {
+        return drogon::sync_wait(generate_local_sql_migrations(
+            checkout.path(), sources, next, db.postgres()));
+    };
+
+    SECTION("An unsupported change prevents generation for the entire edit") {
+        columns.push_back(field("required"));
+        CHECK_THROWS_WITH(generate(), Catch::Matchers::ContainsSubstring(
+                                          "new field items.required"));
+        CHECK(
+            std::distance(std::filesystem::directory_iterator(checkout.path()),
+                          std::filesystem::directory_iterator{}) ==
+            static_cast<std::ptrdiff_t>(sources.size()));
+        CHECK(db.history() == 1);
+        CHECK(db.query("SELECT value FROM items")[0][0].as<std::string>() ==
+              "keep");
+        CHECK_THROWS(db.query("SELECT summary FROM items"));
+    }
+    SECTION("Both files contain the appropriate backend types") {
+        auto batch = generate();
+        REQUIRE(batch.migrations.size() == 2);
+        CHECK_FALSE(batch.migrations.back().requires_confirmation);
+        const auto read = [&](const char* name) {
+            std::ifstream file(checkout.path() / name);
+            REQUIRE(file);
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        const auto sqlite =
+            read("00000000000001_add_nullable_fields.sqlite.sql");
+        const auto postgres =
+            read("00000000000001_add_nullable_fields.postgres.sql");
+        CHECK(sqlite.contains("ADD COLUMN \"count\" INTEGER;"));
+        CHECK(sqlite.contains("ADD COLUMN \"enabled\" INTEGER;"));
+        CHECK(sqlite.contains("ADD COLUMN \"average\" REAL;"));
+        CHECK(postgres.contains("ADD COLUMN \"count\" BIGINT;"));
+        CHECK(postgres.contains("ADD COLUMN \"enabled\" BOOLEAN;"));
+        CHECK(postgres.contains("ADD COLUMN \"average\" DOUBLE PRECISION;"));
+        REQUIRE(db.run(batch, next, MigrationMode::apply).database);
+        CHECK(db.history() == 2);
+        const auto rows = db.query(
+            "SELECT value, summary, count, enabled, average FROM items");
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0][0].as<std::string>() == "keep");
+        for (int i = 1; i < 5; ++i)
+            CHECK(rows[0][i].isNull());
+
+        const auto repeated = generate();
+        REQUIRE(repeated.migrations.size() == 2);
+        CHECK(repeated.migrations[1].checksum == batch.migrations[1].checksum);
+        CHECK(db.run(repeated, next, MigrationMode::validate).report.current());
+        CHECK(db.run(repeated, next, MigrationMode::apply).report.current());
+    }
+}
+
+TEST_CASE("Retargeting a foreign key rolls back when a parent is missing",
+          "[sql-migrations]") {
+    Upgrade db({table("owners", {field("name")}),
+                table("reviewers", {field("name")}),
+                table("items", {reference("owner_id", "owners")})});
+    db.query("INSERT INTO owners(id, name) VALUES (1, 'original')");
+    db.query("INSERT INTO items(id, owner_id) VALUES (5, 1)");
+    auto changed = db.desired;
+    changed[2].columns[1].foreign_key = ForeignKey{"reviewers", "id"};
+    const auto retarget =
+        db.postgres()
+            ? "ALTER TABLE items DROP CONSTRAINT items_owner_id_fkey;"
+              "ALTER TABLE items ADD FOREIGN KEY (owner_id) REFERENCES "
+              "reviewers(id) "
+              "ON UPDATE RESTRICT ON DELETE RESTRICT;"
+            : "CREATE TABLE replacement (id INTEGER NOT NULL PRIMARY KEY, "
+              "owner_id INTEGER NOT NULL REFERENCES reviewers(id) "
+              "ON UPDATE RESTRICT ON DELETE RESTRICT, deleted_at TEXT);"
+              "INSERT INTO replacement SELECT id, owner_id, deleted_at FROM "
+              "items;"
+              "DROP TABLE items; ALTER TABLE replacement RENAME TO items;";
+    db.rejects(changed,
+               db.postgres() ? "Migration " : "orphaned foreign key rows",
+               retarget, !db.postgres());
+    CHECK(db.query("SELECT owner_id FROM items")[0][0].as<int>() == 1);
+    db.query(
+        "INSERT INTO reviewers(id, name) VALUES (1, 'new'), (2, 'another')");
+    db.apply(changed, retarget, !db.postgres());
+    CHECK(db.query("SELECT owner_id FROM items")[0][0].as<int>() == 1);
+    CHECK_NOTHROW(db.query("INSERT INTO items(id, owner_id) VALUES (6, 2)"));
+    CHECK_THROWS(db.query("DELETE FROM reviewers WHERE id = 1"));
+}
+
+TEST_CASE("An explicit primary key migration preserves child references",
+          "[sql-migrations]") {
+    Upgrade db({table("items", {}, true),
+                table("children", {reference("item_id", "items")})});
+    const auto id =
+        db.query("INSERT INTO items DEFAULT VALUES RETURNING id")[0][0]
+            .as<int>();
+    REQUIRE(id == 1);
+    db.query("INSERT INTO children(id, item_id) VALUES (5, 1)");
+    auto next = db.desired;
+    next[0].columns[0] = field("code");
+    next[0].columns[0].primary = true;
+    next[1].columns[1] =
+        reference("item_code", "items", "code", ColumnType::text);
+    const std::string child_id_type = db.postgres() ? "BIGINT" : "INTEGER";
+    db.apply(
+        next,
+        "CREATE TEMP TABLE copy_children AS SELECT id, "
+        "CAST(item_id AS TEXT) AS item_code, deleted_at FROM children;"
+        "DROP TABLE children;"
+        "CREATE TABLE next_items (code TEXT NOT NULL PRIMARY KEY, deleted_at "
+        "TEXT);"
+        "INSERT INTO next_items SELECT CAST(id AS TEXT), deleted_at FROM items;"
+        "DROP TABLE items; ALTER TABLE next_items RENAME TO items;"
+        "CREATE TABLE children (id " +
+            child_id_type +
+            " NOT NULL PRIMARY KEY, item_code TEXT NOT NULL REFERENCES "
+            "items(code) "
+            "ON UPDATE RESTRICT ON DELETE RESTRICT, deleted_at TEXT);"
+            "INSERT INTO children SELECT id, item_code, deleted_at FROM "
+            "copy_children;"
+            "DROP TABLE copy_children;",
+        !db.postgres());
+    CHECK(db.query("SELECT item_code FROM children WHERE id = 5")[0][0]
+              .as<std::string>() == "1");
+    CHECK_THROWS(db.query("DELETE FROM items WHERE code = '1'"));
+    CHECK_NOTHROW(db.query("INSERT INTO items(code) VALUES ('explicit')"));
+}
+
+TEST_CASE("Changing enum labels requires rewriting existing values",
+          "[sql-migrations]") {
+    auto status = field("value");
+    status.enum_labels = {"draft", "old"};
+    Upgrade db({table("items", {status})});
+    db.query("INSERT INTO items(id, value) VALUES (1, 'old'), (2, 'draft')");
+    auto next = db.desired;
+    next[0].columns[1].enum_labels = {"draft", "published"};
+    const auto sqlite = rebuild_items(
+        R"(TEXT NOT NULL CONSTRAINT "dao_enum_value" CHECK ("value" IN ('draft', 'published')))",
+        "CASE WHEN value = 'old' THEN 'published' ELSE value END");
+    const auto postgres =
+        "ALTER TABLE items DROP CONSTRAINT items_value_check;"
+        "UPDATE items SET value = 'published' WHERE value = 'old';"
+        "ALTER TABLE items ADD CHECK (value IN ('draft', 'published'));";
+    db.apply(next, db.postgres() ? postgres : sqlite, !db.postgres());
+    CHECK(db.query("SELECT value FROM items WHERE id = 1")[0][0]
+              .as<std::string>() == "published");
+    CHECK(db.query("SELECT value FROM items WHERE id = 2")[0][0]
+              .as<std::string>() == "draft");
+    CHECK_THROWS(db.query("INSERT INTO items(id, value) VALUES (3, 'old')"));
+}
+
+TEST_CASE(
+    "SQL enables and disables DAO timestamps with their dependent objects",
+    "[sql-migrations]") {
+    Upgrade db({table("items", {field("value")})});
+    db.query("INSERT INTO items(id, value) VALUES (1, 'keep')");
+    auto next = db.desired;
+    const auto original = db.desired;
+    for (const auto* name : {"created_at", "updated_at"}) {
+        auto stamp = field(name, ColumnType::datetime, true);
+        stamp.timestamp = true;
+        stamp.indexed = true;
+        stamp.index_descending = true;
+        next[0].columns.push_back(std::move(stamp));
+    }
+    const auto create =
+        db.postgres()
+            ? "CREATE INDEX items_created_at_idx ON items(created_at DESC);"
+              "CREATE INDEX items_updated_at_idx ON items(updated_at DESC);"
+            : "CREATE INDEX idx_5_items_created_at ON items(created_at DESC);"
+              "CREATE INDEX idx_5_items_updated_at ON items(updated_at DESC);";
+    db.apply(next,
+             std::string("ALTER TABLE items ADD COLUMN created_at TEXT;"
+                         "ALTER TABLE items ADD COLUMN updated_at TEXT;") +
+                 create);
+    CHECK(db.query("SELECT updated_at FROM items WHERE id = 1")[0][0].isNull());
+    db.query("UPDATE items SET value = 'changed' WHERE id = 1");
+    CHECK_FALSE(
+        db.query("SELECT updated_at FROM items WHERE id = 1")[0][0].isNull());
+    db.query("INSERT INTO items(id, value) VALUES (2, 'new')");
+    CHECK_FALSE(
+        db.query("SELECT created_at FROM items WHERE id = 2")[0][0].isNull());
+    const auto drop = db.postgres()
+                          ? "DROP TRIGGER _drakoforge_timestamps ON items; "
+                            "DROP FUNCTION _drakoforge_ts_items();"
+                            "DROP INDEX items_created_at_idx; DROP INDEX "
+                            "items_updated_at_idx;"
+                          : "DROP TRIGGER app_ts_items_insert; DROP TRIGGER "
+                            "app_ts_items_update;"
+                            "DROP INDEX idx_5_items_created_at; DROP INDEX "
+                            "idx_5_items_updated_at;";
+    db.apply(original, std::string(drop) +
+                           "ALTER TABLE items DROP COLUMN created_at; "
+                           "ALTER TABLE items DROP COLUMN updated_at;");
+    CHECK(db.query("SELECT value FROM items WHERE id = 1")[0][0]
+              .as<std::string>() == "changed");
+    CHECK_THROWS(db.query("SELECT updated_at FROM items"));
+}

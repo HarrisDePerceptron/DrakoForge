@@ -44,7 +44,7 @@ struct TableSchema {
 };
 
 namespace detail {
-enum class SchemaMode { legacy, apply, validate };
+enum class SchemaMode { legacy, apply, validate, finish_sql };
 }
 
 struct RankedTextSearch {
@@ -80,6 +80,9 @@ class DatabaseBackend {
     virtual drogon::Task<> reconcile_table(const DaoTransaction& tx,
                                            const TableSchema& table,
                                            detail::SchemaMode mode) = 0;
+    virtual drogon::Task<>
+    refresh_migration_timestamps(const DaoTransaction& tx,
+                                 std::string table) const = 0;
     virtual std::optional<std::reference_wrapper<drogon::Mutex>>
     query_gate() const {
         return std::nullopt;

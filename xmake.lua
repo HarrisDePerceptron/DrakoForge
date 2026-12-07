@@ -174,11 +174,45 @@ end
 add_includedirs("src", { public = true })
 add_packages("drogon", "glaze", "jwt-cpp", "libsodium", "magic_enum", { public = true })
 
+rule("app.sql_migrations")
+on_load(function(target)
+	target:add("includedirs", path.join(target:autogendir(), "migrations"))
+end)
+before_build(function(target)
+	import("core.project.depend")
+	local source = path.join(os.projectdir(), "src", "app", "migrations")
+	local files = os.files(path.join(source, "*.sql"))
+	table.join2(files, os.files(path.join(source, "*.schema")))
+	table.sort(files)
+	local output = path.join(target:autogendir(), "migrations", "app_migration_files.h")
+	depend.on_changed(function()
+		local lines = {"#pragma once", "#include <array>", "namespace APP_NAMESPACE {",
+			"inline constexpr std::array<MigrationFile, " .. #files .. "> embedded_migration_files{{"}
+		for _, file in ipairs(files) do
+			local contents = io.readfile(file, {encoding = "binary"})
+			local delimiter = "DF_SQL"
+			while contents:find(")" .. delimiter .. '\"', 1, true) do
+				delimiter = delimiter .. "_"
+				assert(#delimiter <= 16, "SQL migration contains reserved delimiters")
+			end
+			table.insert(lines, "{\"" .. path.filename(file) .. "\", R\"" .. delimiter ..
+				"(" .. contents .. ")" .. delimiter .. '\"},')
+		end
+		table.insert(lines, "}};")
+		table.insert(lines, "}")
+		os.mkdir(path.directory(output))
+		io.writefile(output, table.concat(lines, "\n"))
+	end, {files = files, values = table.concat(files, "\n"),
+		dependfile = output .. ".d", changed = not os.isfile(output)})
+end)
+rule_end()
+
 target("app_core")
 set_kind("static")
 add_files("src/app/**.cpp")
 add_deps("drakoforge_core", { public = true })
 add_deps("format_cpp")
+add_rules("app.sql_migrations")
 if has_config("docs") then
 	add_defines("APP_INCLUDE_DOCS")
 	on_load(function(target)

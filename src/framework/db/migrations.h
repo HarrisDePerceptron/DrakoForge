@@ -25,6 +25,10 @@ class MigrationContext {
         std::string table, std::string definitions,
         std::vector<std::pair<std::string, std::string>> projection = {}) const;
     drogon::orm::ClientType driver() const;
+    drogon::Task<> refresh_timestamps(std::string table) const {
+        return tx_.backend().refresh_migration_timestamps(tx_,
+                                                          std::move(table));
+    }
 
   private:
     friend class SchemaRunner;
@@ -47,13 +51,28 @@ struct Migration {
     std::function<drogon::Task<>(MigrationContext&)> apply;
     // SQLite may need to replace a table for changes such as NOT NULL.
     bool rebuild_sqlite = false;
+    std::string checksum;
+    bool requires_confirmation = false;
 };
 
-enum class MigrationMode { apply, validate, status };
+struct SqlMigrationPolicy {
+    std::vector<std::pair<std::string, std::string>> baseline;
+    std::optional<std::vector<std::string>> approved;
+    bool scratch = false;
+    bool logical_baseline = false;
+    bool reconcile_history = false;
+};
+
+std::string migration_checksum(std::string_view contents);
+std::string table_schema_fingerprint(const TableSchema& table);
+
+enum class MigrationMode { apply, validate, status, adopt };
 
 struct MigrationReport {
     std::vector<std::string> changes;
     std::vector<std::string> issues;
+    std::vector<std::string> pending;
+    bool confirmation_required = false;
 
     bool current() const { return changes.empty() && issues.empty(); }
 };
@@ -81,6 +100,7 @@ struct MigrationResult {
 
 drogon::Task<MigrationResult>
 prepare_database(DatabaseBackendPtr database, std::vector<TableSchema> tables,
-                 std::span<const Migration> migrations, MigrationMode mode);
+                 std::span<const Migration> migrations, MigrationMode mode,
+                 std::optional<SqlMigrationPolicy> sql = std::nullopt);
 
 }

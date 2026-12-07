@@ -4,6 +4,7 @@
 #include <format>
 #include <map>
 #include <stdexcept>
+#include <sodium.h>
 
 namespace APP_NAMESPACE {
 namespace {
@@ -83,6 +84,20 @@ struct AcceptedTable {
 
 }
 
+std::string migration_checksum(std::string_view contents) {
+    unsigned char digest[crypto_hash_sha256_BYTES];
+    crypto_hash_sha256(digest,
+                       reinterpret_cast<const unsigned char*>(contents.data()),
+                       contents.size());
+    char hex[sizeof(digest) * 2 + 1];
+    sodium_bin2hex(hex, sizeof(hex), digest, sizeof(digest));
+    return hex;
+}
+
+std::string table_schema_fingerprint(const TableSchema& table) {
+    return migration_checksum(describe(table));
+}
+
 void PreparedDatabase::require_table(const TableSchema& table) const {
     const auto found = std::ranges::find(tables_, table.name,
                                          &decltype(tables_)::value_type::first);
@@ -94,12 +109,13 @@ void PreparedDatabase::require_table(const TableSchema& table) const {
 class SchemaRunner {
   public:
     SchemaRunner(DatabaseBackendPtr database, std::vector<TableSchema> tables,
-                 std::span<const Migration> migrations, MigrationMode mode)
+                 std::span<const Migration> migrations, MigrationMode mode,
+                 std::optional<SqlMigrationPolicy> sql)
         : database_(std::move(database)), tables_(std::move(tables)),
-          migrations_(migrations), mode_(mode) {}
+          migrations_(migrations), mode_(mode), sql_(std::move(sql)) {}
 
     drogon::Task<MigrationResult> run() {
-        if (!database_ || tables_.empty())
+        if (!database_ || (tables_.empty() && !(sql_ && sql_->scratch)))
             throw std::invalid_argument(
                 "schema preparation requires a database and managed tables");
         for (const auto& table : tables_) {
@@ -131,12 +147,17 @@ class SchemaRunner {
                             const auto rows = co_await execute_on(
                                 client, "SELECT current_schema()");
                             schema_ = rows[0][0].as<std::string>();
+                            if (sql_)
+                                co_await execute_on(
+                                    client, "SET LOCAL search_path TO " +
+                                                quote_identifier(schema_));
                         }
                         co_await this->prepare(tx, rebuild);
                     });
                 break;
             } catch (const RetrySqliteTransaction& retry) {
                 rebuild = retry.rebuild;
+                report_ = {};
             }
         }
         MigrationResult result{std::nullopt, std::move(report_)};
@@ -148,7 +169,7 @@ class SchemaRunner {
                                      messages.front() +
                                      "); run app_server migrate status");
         }
-        if (mode_ != MigrationMode::status) {
+        if (mode_ != MigrationMode::status && !(sql_ && sql_->scratch)) {
             std::vector<std::pair<std::string, std::string>> tables(
                 registered_.begin(), registered_.end());
             result.database = PreparedDatabase(database_, std::move(tables));
@@ -183,7 +204,8 @@ class SchemaRunner {
     }
 
     drogon::Task<std::string> snapshot(const DaoTransaction& tx,
-                                       std::string_view table) const {
+                                       std::string_view table,
+                                       bool baseline = false) const {
         const auto& client = tx.client();
         if (!co_await this->exists(tx, table))
             co_return "";
@@ -234,7 +256,25 @@ class SchemaRunner {
         std::string result;
         for (const auto& row : rows) {
             append(result, row[0].as<std::string>());
-            append(result, row[1].as<std::string>());
+            auto definition = row[1].as<std::string>();
+            if (baseline && postgres_ && schema_ != "public") {
+                std::string quoted;
+                for (const auto character : quote_identifier(schema_)) {
+                    if (character == '"' || character == '\\')
+                        quoted += '\\';
+                    quoted += character;
+                }
+                // PostgreSQL deparses object definitions with their real
+                // schema. The shipped baseline was captured in public.
+                for (const auto& prefix : {quoted + ".", schema_ + "."}) {
+                    for (std::size_t pos = 0;
+                         (pos = definition.find(prefix, pos)) !=
+                         std::string::npos;
+                         pos += 7)
+                        definition.replace(pos, prefix.size(), "public.");
+                }
+            }
+            append(result, definition);
         }
         co_return result;
     }
@@ -247,7 +287,7 @@ class SchemaRunner {
             "CREATE TABLE " + this->qualified(history_name) +
                 " (id TEXT PRIMARY KEY NOT NULL, disposition TEXT NOT NULL, "
                 "recorded_at TEXT NOT NULL DEFAULT (" +
-                now + "))");
+                now + ")" + (sql_ ? ", checksum TEXT NOT NULL)" : ")"));
         co_await execute_on(client,
                             "CREATE TABLE " + this->qualified(schema_name) +
                                 " (table_name TEXT PRIMARY KEY NOT NULL, "
@@ -266,8 +306,51 @@ class SchemaRunner {
         report_.issues.push_back(std::move(text));
     }
 
+    drogon::Task<bool> has_checksum(const DaoTransaction& tx) const {
+        const auto& client = tx.client();
+        if (postgres_) {
+            const auto rows = co_await execute_on(
+                client,
+                "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) "
+                "AND attname = 'checksum' AND NOT attisdropped",
+                this->qualified(history_name));
+            co_return !rows.empty();
+        }
+        const auto rows = co_await execute_on(
+            client,
+            "SELECT 1 FROM pragma_table_info(?) WHERE name = 'checksum'",
+            std::string(history_name));
+        co_return !rows.empty();
+    }
+
+    drogon::Task<> apply_one(const DaoTransaction& tx,
+                             const Migration& migration) const {
+        MigrationContext context(tx, schema_, migration.rebuild_sqlite);
+        try {
+            co_await migration.apply(context);
+        } catch (const std::exception& error) {
+            throw std::runtime_error("Migration " + migration.id + ": " +
+                                     error.what());
+        }
+    }
+
     drogon::Task<> prepare(const DaoTransaction& tx, bool sqlite_rebuild) {
         const auto& client = tx.client();
+        if (sql_ && sql_->scratch) {
+            const bool rebuild =
+                std::ranges::any_of(migrations_, &Migration::rebuild_sqlite);
+            if (rebuild != sqlite_rebuild)
+                throw RetrySqliteTransaction{rebuild};
+            if (rebuild)
+                co_await this->check_rebuild(tx);
+            for (const auto& migration : migrations_) {
+                co_await this->apply_one(tx, migration);
+                if (rebuild)
+                    co_await this->check_rebuild(tx);
+            }
+            co_await this->check_sqlite_foreign_keys(tx);
+            co_return;
+        }
         const bool history = co_await this->exists(tx, history_name);
         const bool accepted = co_await this->exists(tx, schema_name);
         const bool changes = co_await this->exists(tx, changes_name);
@@ -275,11 +358,14 @@ class SchemaRunner {
             this->issue("incomplete migration metadata");
             co_return;
         }
+        const bool checksummed =
+            history && sql_ && co_await this->has_checksum(tx);
         std::size_t applied = 0;
         std::map<std::string, AcceptedTable> previous;
         if (history) {
             const auto rows = co_await execute_on(
-                client, "SELECT id, disposition FROM " +
+                client, std::string("SELECT id, disposition") +
+                            (checksummed ? ", checksum FROM " : " FROM ") +
                             this->qualified(history_name) +
                             (postgres_ ? " ORDER BY id COLLATE \"C\""
                                        : " ORDER BY id COLLATE BINARY"));
@@ -290,6 +376,12 @@ class SchemaRunner {
                     migrations_[applied].id != id ||
                     (disposition != "applied" && disposition != "baseline")) {
                     this->issue("unknown or out-of-order migration: " + id);
+                    co_return;
+                }
+                if (sql_ &&
+                    (!checksummed || row[2].as<std::string>() !=
+                                         migrations_[applied].checksum)) {
+                    this->issue("migration checksum mismatch for " + id);
                     co_return;
                 }
                 ++applied;
@@ -333,16 +425,71 @@ class SchemaRunner {
             co_return;
 
         bool fresh = !history;
-        if (!history) {
+        bool adopt = false;
+        if (!history || (sql_ && !checksummed)) {
+            if (sql_) {
+                for (const auto& [name, checksum] : sql_->baseline) {
+                    if (co_await this->exists(tx, name))
+                        adopt = true;
+                }
+                if (adopt) {
+                    for (const auto& [name, checksum] : sql_->baseline) {
+                        if (sql_->logical_baseline) {
+                            const auto table = std::ranges::find(
+                                tables_, name, &TableSchema::name);
+                            if (table == tables_.end() ||
+                                table_schema_fingerprint(*table) != checksum) {
+                                this->issue("use the baseline release to adopt "
+                                            "the existing database");
+                                co_return;
+                            }
+                            co_await database_->reconcile_table(
+                                tx, *table, SchemaMode::validate);
+                        } else if (migration_checksum(co_await this->snapshot(
+                                       tx, name, !sql_->reconcile_history)) !=
+                                   checksum) {
+                            this->issue("database does not match the SQL " +
+                                        std::string(sql_->reconcile_history
+                                                        ? "migration replay"
+                                                        : "baseline") +
+                                        " for " + name);
+                            co_return;
+                        }
+                    }
+                }
+            }
             for (const auto& table : tables_) {
                 if (co_await this->exists(tx, table.name))
                     fresh = false;
             }
-            if (!fresh && !migrations_.empty()) {
+            if (!fresh && !migrations_.empty() && !adopt) {
                 this->issue(
                     "existing database requires the initial migration baseline "
                     "before running explicit upgrades");
                 co_return;
+            }
+        }
+        if (sql_) {
+            if (sql_->reconcile_history && !adopt && !checksummed)
+                this->issue("adoption requires an existing database matching "
+                            "the migration replay");
+            if (sql_->reconcile_history && checksummed &&
+                applied != migrations_.size())
+                this->issue(
+                    "database already has migration history; run migrate");
+            for (const auto& migration : migrations_.subspan(applied)) {
+                report_.pending.push_back(migration.id + " " +
+                                          migration.checksum);
+                report_.confirmation_required |=
+                    migration.requires_confirmation;
+            }
+            if (mode_ == MigrationMode::apply) {
+                if (sql_->approved && *sql_->approved != report_.pending)
+                    this->issue(
+                        "pending migrations changed; review the batch again");
+                if (report_.confirmation_required && !sql_->approved)
+                    this->issue("pending SQL migrations require confirmation; "
+                                "run app_server migrate");
             }
         }
 
@@ -352,7 +499,10 @@ class SchemaRunner {
                     "establish the managed schema baseline");
             for (auto i = applied; i < migrations_.size(); ++i)
                 report_.changes.push_back("pending migration " +
-                                          migrations_[i].id);
+                                          migrations_[i].id +
+                                          (migrations_[i].requires_confirmation
+                                               ? " (requires confirmation)"
+                                               : ""));
             for (const auto& [name, saved] : previous) {
                 if (!registered_.contains(name))
                     report_.changes.push_back(
@@ -379,44 +529,48 @@ class SchemaRunner {
             co_return;
         }
 
-        const bool rebuild = !postgres_ && !fresh &&
+        const bool reconcile_history = sql_ && sql_->reconcile_history;
+        const bool rebuild = !reconcile_history && !postgres_ &&
+                             (!fresh || sql_) &&
                              std::ranges::any_of(migrations_.subspan(applied),
                                                  &Migration::rebuild_sqlite);
         if (rebuild != sqlite_rebuild)
             throw RetrySqliteTransaction{rebuild};
         if (!history)
             co_await this->create_metadata(tx);
-        if (rebuild) {
-            const auto actions = co_await execute_on(
-                client,
-                "SELECT m.name FROM main.sqlite_schema m "
-                "JOIN pragma_foreign_key_list(m.name) f WHERE m.type = 'table' "
-                "AND (f.on_update NOT IN ('NO ACTION','RESTRICT') "
-                "OR f.on_delete NOT IN ('NO ACTION','RESTRICT')) LIMIT 1");
-            if (!actions.empty())
-                this->issue(
-                    "SQLite rebuild would disable foreign key actions on " +
-                    actions[0][0].as<std::string>());
-        }
+        if (history && sql_ && !checksummed)
+            co_await execute_on(
+                client, "ALTER TABLE " + this->qualified(history_name) +
+                            " ADD COLUMN checksum TEXT NOT NULL DEFAULT ''");
+        if (rebuild)
+            co_await this->check_rebuild(tx);
         for (auto i = applied; i < migrations_.size(); ++i) {
             const auto& migration = migrations_[i];
-            if (!fresh) {
-                MigrationContext context(tx, schema_, migration.rebuild_sqlite);
-                try {
-                    co_await migration.apply(context);
-                } catch (const std::exception& error) {
-                    throw std::runtime_error("Migration " + migration.id +
-                                             ": " + error.what());
-                }
+            const bool covered =
+                sql_ ? (adopt && (i == 0 || reconcile_history)) : fresh;
+            if (!covered) {
+                co_await this->apply_one(tx, migration);
+                if (sql_ && rebuild)
+                    co_await this->check_rebuild(tx);
             }
-            co_await execute_on(
-                client,
-                "INSERT INTO " + this->qualified(history_name) +
-                    " (id, disposition) VALUES (" + this->parameter(1) + ", " +
-                    this->parameter(2) + ")",
-                migration.id, std::string(fresh ? "baseline" : "applied"));
+            auto insert = "INSERT INTO " + this->qualified(history_name) +
+                          " (id, disposition";
+            auto values =
+                ") VALUES (" + this->parameter(1) + ", " + this->parameter(2);
+            const std::string disposition = covered ? "baseline" : "applied";
+            if (sql_)
+                co_await execute_on(client,
+                                    insert + ", checksum" + values + ", " +
+                                        this->parameter(3) + ")",
+                                    migration.id, disposition,
+                                    migration.checksum);
+            else
+                co_await execute_on(client, insert + values + ")", migration.id,
+                                    disposition);
             report_.changes.push_back(
-                std::string(fresh ? "Baseline covers " : "Applied ") +
+                std::string(covered ? (reconcile_history ? "Adopted "
+                                                         : "Baseline covers ")
+                                    : "Applied ") +
                 migration.id);
         }
         for (const auto& [name, saved] : previous) {
@@ -434,7 +588,11 @@ class SchemaRunner {
         const auto revision =
             migrations_.empty() ? std::string() : migrations_.back().id;
         for (const auto& table : tables_) {
-            co_await database_->reconcile_table(tx, table, SchemaMode::apply);
+            co_await database_->reconcile_table(tx, table,
+                                                reconcile_history
+                                                    ? SchemaMode::validate
+                                                : sql_ ? SchemaMode::finish_sql
+                                                       : SchemaMode::apply);
             const auto actual = co_await this->snapshot(tx, table.name);
             const auto& desired = registered_.at(table.name);
             const auto old = previous.find(table.name);
@@ -463,13 +621,29 @@ class SchemaRunner {
                                     " SET revision = " + this->parameter(1) +
                                     " WHERE revision <> " + this->parameter(2),
                                 revision, revision);
-        if (!postgres_) {
-            const auto violations = co_await execute_on(
-                client, "SELECT [table] FROM pragma_foreign_key_check LIMIT 1");
-            if (!violations.empty())
-                this->issue("foreign key violation on " +
-                            violations[0][0].as<std::string>());
-        }
+        if (!postgres_)
+            co_await this->check_sqlite_foreign_keys(tx);
+    }
+
+    drogon::Task<> check_sqlite_foreign_keys(const DaoTransaction& tx) {
+        const auto violations = co_await execute_on(
+            tx.client(),
+            "SELECT [table] FROM pragma_foreign_key_check LIMIT 1");
+        if (!violations.empty())
+            this->issue("foreign key violation on " +
+                        violations[0][0].as<std::string>());
+    }
+
+    drogon::Task<> check_rebuild(const DaoTransaction& tx) {
+        const auto actions = co_await execute_on(
+            tx.client(),
+            "SELECT m.name FROM main.sqlite_schema m "
+            "JOIN pragma_foreign_key_list(m.name) f WHERE m.type = 'table' "
+            "AND (f.on_update NOT IN ('NO ACTION','RESTRICT') "
+            "OR f.on_delete NOT IN ('NO ACTION','RESTRICT')) LIMIT 1");
+        if (!actions.empty())
+            this->issue("SQLite rebuild would disable foreign key actions on " +
+                        actions[0][0].as<std::string>());
     }
 
     drogon::Task<> record_change(const DaoTransaction& tx, std::string table,
@@ -488,6 +662,7 @@ class SchemaRunner {
     std::span<const Migration> migrations_;
     MigrationMode mode_;
     MigrationReport report_;
+    std::optional<SqlMigrationPolicy> sql_;
     std::map<std::string, std::string> registered_;
     std::string schema_ = "main";
     bool postgres_ = false;
@@ -495,9 +670,10 @@ class SchemaRunner {
 
 drogon::Task<MigrationResult>
 prepare_database(DatabaseBackendPtr database, std::vector<TableSchema> tables,
-                 std::span<const Migration> migrations, MigrationMode mode) {
+                 std::span<const Migration> migrations, MigrationMode mode,
+                 std::optional<SqlMigrationPolicy> sql) {
     SchemaRunner runner(std::move(database), std::move(tables), migrations,
-                        mode);
+                        mode, std::move(sql));
     co_return co_await runner.run();
 }
 
