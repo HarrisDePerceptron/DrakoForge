@@ -176,9 +176,12 @@ target("my_app")
     add_rules("drakoforge.embed_migrations", {directory = "src/app/migrations"})
 ```
 
-Declare `std::span<const MigrationFile> app_migration_files()` in the app's
-namespace and assign its result to `ManagedSchema::files`. The build generates
-the function. To export a CMake project, use the rule's export task.
+The build generates the migration provider that `DrakoForgeApp` uses by
+default. Declare service DAOs in a flat aggregate passed by value to the
+named initializer in `.setup(...)`, with parent DAOs first. Individual
+by-value DAO parameters also declare tables. Use `.daos(...)` for extra
+tables managed only by migrations. To export a CMake project, use the rule’s
+export task.
 
 ```sh
 xmake export_cmake build/cmake-export

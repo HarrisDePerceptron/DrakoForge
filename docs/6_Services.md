@@ -4,7 +4,7 @@ Services implement business rules and own initialized DAOs. Route handlers deal 
 
 ## Wire dependencies once
 
-Initialize DAOs in `initialize_services()` and give the completed DAOs to their services. Add the service to the application’s `Services` container. Route registration can then bind a shared handle to that container.
+Declare service DAOs in `Daos` under `src/app/dao/`. The framework initializes them in field order and passes the aggregate by value to `initialize_services()`. Move each DAO into its service. Add the service to the application’s `Services` container. Route registration can then bind a shared handle to that container.
 
 ```cpp
 auto users = co_await UserDao::init(database);

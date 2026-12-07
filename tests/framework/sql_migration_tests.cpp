@@ -15,7 +15,7 @@ using test_support::TemporaryDirectory;
 
 std::vector<TableSchema> app_tables(const DatabaseBackendPtr& db) {
     std::vector<TableSchema> tables;
-    for (const auto make : app_schema().tables)
+    for (const auto make : forge().schema().tables)
         tables.push_back(make(db));
     return tables;
 }
@@ -284,7 +284,7 @@ TEST_CASE("Missing SQL assets cannot silently update an existing database",
     auto db = test_support::open_test_database(path);
     const auto tables = app_tables(db);
     drogon::sync_wait(prepare_database(db, tables, {}, MigrationMode::apply));
-    auto schema = app_schema();
+    auto schema = forge().schema();
     schema.files = {};
     REQUIRE(schema.uses_sql());
     CHECK_THROWS_WITH(drogon::sync_wait(prepare_managed_database(

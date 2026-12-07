@@ -98,7 +98,7 @@ class TestApp {
             if (setenv("APP_POSTGRES_CONNECTION", connection, 1) != 0)
                 throw std::runtime_error(
                     "Could not set the E2E database connection");
-            if (migrate(root_.path(), MigrationMode::apply) != 0)
+            if (forge().migrate(root_.path(), MigrationMode::apply) != 0)
                 throw std::runtime_error("Could not prepare the E2E database");
         }
         if (setenv("APP_JWT_SECRET", std::string(64, '1').c_str(), 1) != 0)
@@ -113,7 +113,8 @@ class TestApp {
                     if (stopping_.load())
                         this->queue_shutdown();
                 });
-                stopped.set_value(APP_NAMESPACE::serve(root_.path()));
+                stopped.set_value(
+                    APP_NAMESPACE::forge().run_server(root_.path()));
             } catch (...) {
                 stopped.set_exception(std::current_exception());
             }

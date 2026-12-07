@@ -15,13 +15,13 @@ using TodoItemDao = BaseDao<TodoItem>;
 
 ## Initialize the services
 
-`src/app/server/services.cpp` initializes the parent DAO before the item DAO. It creates the list and item services and shares the list service with the item service for parent ownership checks.
+The framework initializes the parent DAO before the item DAO using the field order in `Daos`. The initializer in `src/app/services/services.h` creates both services and shares the list service with the item service for parent ownership checks.
 
 The services apply rules such as normalizing titles and setting the owner of a new list from the signed-in account.
 
 ## Register the routes
 
-`src/app/server/routes/todos.cpp` mounts `/api/todo-lists` and `/api/todo-items`. Both groups use `Auth()` and callable ownership middleware for record operations.
+`src/app/server/routes/route.h` mounts `/api/todo-lists` and `/api/todo-items`. Both groups use `Auth()` and callable ownership middleware for record operations.
 
 | Operation | Request |
 | --- | --- |

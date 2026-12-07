@@ -176,6 +176,8 @@ end
 add_includedirs("src", { public = true })
 add_packages("drogon", "glaze", "jwt-cpp", "libsodium", "magic_enum", { public = true })
 
+add_packages("cli11")
+
 add_installfiles("src/framework/xmake/sql_migrations.lua",
 	"src/framework/xmake/generate_sql_migrations.lua",
 	{prefixdir = "share/drakoforge/xmake"})
@@ -187,9 +189,9 @@ add_deps("drakoforge_core", { public = true })
 add_deps("format_cpp")
 add_rules("drakoforge.embed_migrations", {directory = "src/app/migrations"})
 if has_config("docs") then
-	add_defines("APP_INCLUDE_DOCS")
+	add_defines("APP_INCLUDE_DOCS", { public = true })
 	on_load(function(target)
-		target:add("includedirs", path.join(target:autogendir(), "docs"))
+		target:add("includedirs", path.join(target:autogendir(), "docs"), { public = true })
 	end)
 	before_prepare(function(target)
 		import("core.project.depend")
@@ -215,8 +217,6 @@ if has_config("docs") then
 			changed = not os.isfile(output),
 		})
 	end)
-else
-	remove_files("src/app/server/routes/docs.cpp")
 end
 
 rule("drogon.view")
@@ -250,7 +250,7 @@ target("app_server")
 set_kind("binary")
 add_files("src/main.cpp")
 add_rules("drogon.view", {docs = has_config("docs")})
-add_packages("drogon", "cli11")
+add_packages("drogon")
 add_deps("app_core", "format_cpp")
 set_rundir("$(projectdir)")
 

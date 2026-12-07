@@ -8,8 +8,8 @@ The application defines records, business rules, and HTTP endpoints. The framewo
 | --- | --- |
 | `src/main.cpp` | Calls the application entry point. |
 | `src/app/server/` | Configures startup, wires services, and registers routes. |
-| `src/app/server/routes/` | Validates HTTP requests and calls services. |
-| `src/app/services/` | Implements business rules and coordinates DAOs. |
+| `src/app/server/routes/` | Defines inline handlers and route registration in `route.h` and holds HTTP payload headers. |
+| `src/app/services/` | Implements business rules, coordinates DAOs, and wires services in `services.h`. |
 | `src/app/dao/` | Defines persisted records and database queries. |
 | `src/framework/` | Provides reusable database, CRUD, HTTP, and support code. |
 | `views/` and `public/` | Hold server-rendered templates and browser assets. |
@@ -17,9 +17,18 @@ The application defines records, business rules, and HTTP endpoints. The framewo
 
 ## Startup
 
-`src/main.cpp` calls `serve()` in `src/app/server/server.h`. It loads the configuration and passes one async setup callback to `run_http_server()`.
+`src/main.cpp` forwards `argc` and `argv` to `forge().run(argc, argv)`.
+The framework handles HTTP startup and the `migrate` commands.
+In `src/app/server/server.h`, `forge()` registers the service initializer
+with `.setup(initialize_services)` and passes the app to
+`register_app_routes()`. The initializer takes `Daos` by value. Its fields declare the managed
+schema. Route registration uses `.routes(...)` to declare the route modules.
 
-The framework creates the `ServerRuntime`. In the callback, the app opens the database at the resolved path, initializes services, and registers routes. Drogon then starts serving requests.
+For HTTP startup, the framework creates the `ServerRuntime`, prepares the
+database at the resolved path, and awaits the app's service initializer.
+It then calls route modules in registration order. Each module takes the
+runtime and can also take the service container. Applications that manage
+their own startup can call `run_http_server()` directly.
 
 ## Follow a request
 

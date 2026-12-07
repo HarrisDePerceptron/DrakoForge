@@ -32,7 +32,7 @@ Add the matching keys at the top level of `config.json`.
 }
 ```
 
-The existing `load_config<Config>(root)` call in `serve()` reads the settings
+`DrakoForgeApp` calls `load_config<Config>(root)` to read the settings
 and validates them after applying environment overrides. To see the values at
 startup, include `<print>` in `src/app/server/server.h` and print them after
 loading the config.
