@@ -136,6 +136,34 @@ The deployed app uses the SQL files embedded at build time. PostgreSQL startup
 validates the schema by default. Set `migrate_on_startup` to `false` for shared
 SQLite databases.
 
+The framework's `drakoforge.embed_migrations` Xmake rule compiles the embedded
+files into the app target. A separate Xmake project that already links the
+framework can include the installed
+`share/drakoforge/xmake/sql_migrations.lua` from its framework installation
+and enable the rule on the app target.
+
+```lua
+includes("vendor/drakoforge/share/drakoforge/xmake/sql_migrations.lua")
+
+target("my_app")
+    -- Normal app sources and framework dependency go here.
+    add_rules("drakoforge.embed_migrations", {directory = "src/app/migrations"})
+```
+
+Declare `std::span<const MigrationFile> app_migration_files()` in the app's
+namespace and assign its result to `ManagedSchema::files`. The build generates
+the function. To export a CMake project, use the rule's export task.
+
+```sh
+xmake export_cmake build/cmake-export
+cmake -S build/cmake-export -B build/cmake-build -G Ninja
+cmake --build build/cmake-build --target app_server
+```
+
+The exported build uses Xmake to run the generator. Edit the migration sources
+and rebuild with CMake to refresh the embedded list. Re-export the demo app
+after editing its CSP views or embedded documentation.
+
 When a development checkout has no migration files and its database is
 empty, startup with migrations enabled generates a baseline for SQLite and PostgreSQL
 from the current records. Commit the SQL and fingerprint files together.

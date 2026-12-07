@@ -5,6 +5,8 @@ add_rules("plugin.compile_commands.autoupdate", { outputdir = "build", lsp = "cl
 set_policy("package.requires_lock", true)
 set_policy("run.autobuild", true)
 
+includes("src/framework/xmake/sql_migrations.lua")
+
 if is_host("macosx") then
 	-- Autoconf cannot use the older m4 shipped with macOS.
 	add_requireconfs("**.m4", { version = ">=1.4.16", override = true })
@@ -174,51 +176,22 @@ end
 add_includedirs("src", { public = true })
 add_packages("drogon", "glaze", "jwt-cpp", "libsodium", "magic_enum", { public = true })
 
-rule("app.sql_migrations")
-on_load(function(target)
-	target:add("includedirs", path.join(target:autogendir(), "migrations"))
-end)
-before_build(function(target)
-	import("core.project.depend")
-	local source = path.join(os.projectdir(), "src", "app", "migrations")
-	local files = os.files(path.join(source, "*.sql"))
-	table.join2(files, os.files(path.join(source, "*.schema")))
-	table.sort(files)
-	local output = path.join(target:autogendir(), "migrations", "app_migration_files.h")
-	depend.on_changed(function()
-		local lines = {"#pragma once", "#include <array>", "namespace APP_NAMESPACE {",
-			"inline constexpr std::array<MigrationFile, " .. #files .. "> embedded_migration_files{{"}
-		for _, file in ipairs(files) do
-			local contents = io.readfile(file, {encoding = "binary"})
-			local delimiter = "DF_SQL"
-			while contents:find(")" .. delimiter .. '\"', 1, true) do
-				delimiter = delimiter .. "_"
-				assert(#delimiter <= 16, "SQL migration contains reserved delimiters")
-			end
-			table.insert(lines, "{\"" .. path.filename(file) .. "\", R\"" .. delimiter ..
-				"(" .. contents .. ")" .. delimiter .. '\"},')
-		end
-		table.insert(lines, "}};")
-		table.insert(lines, "}")
-		os.mkdir(path.directory(output))
-		io.writefile(output, table.concat(lines, "\n"))
-	end, {files = files, values = table.concat(files, "\n"),
-		dependfile = output .. ".d", changed = not os.isfile(output)})
-end)
-rule_end()
+add_installfiles("src/framework/xmake/sql_migrations.lua",
+	"src/framework/xmake/generate_sql_migrations.lua",
+	{prefixdir = "share/drakoforge/xmake"})
 
 target("app_core")
 set_kind("static")
 add_files("src/app/**.cpp")
 add_deps("drakoforge_core", { public = true })
 add_deps("format_cpp")
-add_rules("app.sql_migrations")
+add_rules("drakoforge.embed_migrations", {directory = "src/app/migrations"})
 if has_config("docs") then
 	add_defines("APP_INCLUDE_DOCS")
 	on_load(function(target)
 		target:add("includedirs", path.join(target:autogendir(), "docs"))
 	end)
-	before_build(function(target)
+	before_prepare(function(target)
 		import("core.project.depend")
 		import("lib.detect.find_tool")
 
@@ -247,33 +220,37 @@ else
 end
 
 rule("drogon.view")
-set_extensions(".csp")
-before_buildcmd_file(function(target, batchcmds, sourcefile, opt)
+on_load(function(target)
+	local views = {}
+	local include_docs = target:extraconf("rules", "drogon.view", "docs")
+	local output = path.absolute(path.join(target:autogendir(), "views"))
+	for _, view in ipairs(os.files(path.join(os.projectdir(), "views", "*.csp"))) do
+		if include_docs or path.filename(view) ~= "docs.csp" then
+			views[view] = path.join(output, "AppViews_" .. path.basename(view) .. ".cc")
+			target:add("files", views[view], {always_added = true})
+		end
+	end
+	target:data_set("drogon.views", views)
+end)
+before_prepare(function(target)
+	import("core.project.depend")
 	local ctl = path.join(target:pkg("drogon"):installdir(), "bin", "drogon_ctl")
-	local output = path.join(target:autogendir(), "views")
-	local generated = path.join(output, "AppViews_" .. path.basename(sourcefile) .. ".cc")
-	local object = target:objectfile(generated)
-	table.insert(target:objectfiles(), object)
-
-	batchcmds:show_progress(opt.progress, "compiling view %s", sourcefile)
-	batchcmds:mkdir(output)
-	batchcmds:vrunv(ctl, { "create", "view", path(sourcefile), "-o", path(output), "-n", "AppViews" })
-	batchcmds:compile(generated, object)
-	batchcmds:add_depfiles(sourcefile, ctl)
-	batchcmds:set_depmtime(os.mtime(object))
-	batchcmds:set_depcache(target:dependfile(object))
+	for view, generated in pairs(target:data("drogon.views")) do
+		depend.on_changed(function()
+			local output = path.directory(generated)
+			os.mkdir(output)
+			os.vrunv(ctl, {"create", "view", view, "-o", output, "-n", "AppViews"})
+		end, {files = {view, ctl}, dependfile = generated .. ".d",
+			changed = not os.isfile(generated)})
+	end
 end)
 rule_end()
 
 target("app_server")
 set_kind("binary")
 add_files("src/main.cpp")
-add_rules("drogon.view")
+add_rules("drogon.view", {docs = has_config("docs")})
 add_packages("drogon", "cli11")
-add_files("views/*.csp")
-if not has_config("docs") then
-	remove_files("views/docs.csp")
-end
 add_deps("app_core", "format_cpp")
 set_rundir("$(projectdir)")
 
