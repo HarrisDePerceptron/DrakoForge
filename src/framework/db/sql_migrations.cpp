@@ -1,8 +1,10 @@
 #include "sql_migrations.h"
+#include "sql_literal.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <format>
 #include <map>
@@ -27,6 +29,43 @@ using detail::quote_identifier;
 using detail::SchemaMode;
 
 constexpr std::string_view baseline_id = "00000000000000_baseline";
+constexpr std::string_view review_marker = "-- drakoforge:review";
+constexpr std::string_view draft_marker = "-- drakoforge:draft";
+
+struct MigrationHeader {
+    bool review = false;
+    std::string draft;
+};
+
+MigrationHeader migration_header(std::string_view sql) {
+    MigrationHeader header;
+    while (!sql.empty()) {
+        const auto end = sql.find('\n');
+        auto line = sql.substr(0, end);
+        sql.remove_prefix(end == sql.npos ? sql.size() : end + 1);
+        while (!line.empty() &&
+               std::isspace(static_cast<unsigned char>(line.front())))
+            line.remove_prefix(1);
+        if (line.empty())
+            continue;
+        if (!line.starts_with("--"))
+            break;
+        while (!line.empty() &&
+               std::isspace(static_cast<unsigned char>(line.back())))
+            line.remove_suffix(1);
+        if (line == review_marker)
+            header.review = true;
+        if (line == draft_marker || (line.starts_with(draft_marker) &&
+                                     line[draft_marker.size()] == ' ')) {
+            if (!header.draft.empty())
+                header.draft += "; ";
+            header.draft += line == draft_marker
+                                ? "complete the draft"
+                                : line.substr(draft_marker.size() + 1);
+        }
+    }
+    return header;
+}
 
 bool is_word(unsigned char c) { return std::isalnum(c) || c == '_'; }
 
@@ -235,10 +274,25 @@ std::string_view sql_type(ColumnType type, bool postgres) {
     throw std::invalid_argument("invalid SQL type");
 }
 
-bool plain_nullable(const DatabaseColumn& column) {
-    return column.nullable && !column.unique && !column.primary &&
-           !column.indexed && !column.default_value && !column.foreign_key &&
-           !column.timestamp && !column.generated && column.enum_labels.empty();
+bool plain_column(const DatabaseColumn& column) {
+    return !column.unique && !column.primary && !column.indexed &&
+           !column.foreign_key && !column.timestamp && !column.generated &&
+           column.enum_labels.empty();
+}
+
+bool supported_default(const ColumnDefault& value) {
+    if (const auto* text = std::get_if<std::string>(&value)) {
+        auto lower = *text;
+        std::ranges::transform(lower, lower.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return !text->contains('\0') &&
+               !lower.contains("_drakoforge_migrations") &&
+               !lower.contains("_drakoforge_schema");
+    }
+    if (const auto* number = std::get_if<double>(&value))
+        return std::isfinite(*number);
+    return true;
 }
 
 std::string add_column(std::string_view table, const DatabaseColumn& column,
@@ -246,6 +300,161 @@ std::string add_column(std::string_view table, const DatabaseColumn& column,
     return "ALTER TABLE " + quote_identifier(table) + " ADD COLUMN " +
            quote_identifier(column.name) + " " +
            std::string(sql_type(column.type, postgres));
+}
+
+std::string add_required_with_default(std::string sql,
+                                      const ColumnDefault& value,
+                                      bool postgres) {
+    return sql + " NOT NULL DEFAULT " +
+           std::visit(
+               [postgres](const auto& literal) {
+                   // Standard string literals are portable unless PostgreSQL
+                   // needs explicit backslash escaping.
+                   if constexpr (std::same_as<std::decay_t<decltype(literal)>,
+                                              std::string>)
+                       return detail::sql_literal(
+                           literal, postgres && literal.contains('\\'));
+                   return detail::sql_literal(literal, postgres);
+               },
+               value) +
+           ";\n";
+}
+
+struct GeneratedSql {
+    std::string body;
+    std::vector<std::string> draft_notes;
+    bool review = false;
+    bool sqlite_rebuild = false;
+
+    std::string header() const {
+        std::string result;
+        if (review || !draft_notes.empty())
+            result += std::string(review_marker) + '\n';
+        for (auto note : draft_notes) {
+            std::replace_if(
+                note.begin(), note.end(),
+                [](char c) { return c == '\r' || c == '\n' || c == '\0'; },
+                ' ');
+            result += std::string(draft_marker) + ' ' + note + '\n';
+        }
+        if (!draft_notes.empty())
+            result += "-- Complete the SQL and remove the draft markers before "
+                      "applying.\n\n";
+        return result;
+    }
+};
+
+void generate_column(GeneratedSql& sql, std::string_view table,
+                     const DatabaseColumn& column, bool postgres) {
+    const auto field = std::string(table) + "." + column.name;
+    const auto add = add_column(table, column, postgres);
+    if (!plain_column(column) || !automatic_statement(add, postgres)) {
+        sql.draft_notes.push_back("new field " + field +
+                                  ": write its column and constraints");
+    } else if (column.nullable && !column.default_value) {
+        sql.body += add + ";\n";
+    } else if (!column.nullable && column.default_value &&
+               supported_default(*column.default_value)) {
+        sql.review = true;
+        sql.body +=
+            add_required_with_default(add, *column.default_value, postgres);
+    } else if (!column.nullable && !column.default_value) {
+        sql.draft_notes.push_back("new field " + field +
+                                  ": choose a backfill for existing rows");
+        if (postgres) {
+            sql.body += add + ";\n-- TODO: Backfill " + field +
+                        " before enforcing NOT NULL.\nALTER TABLE " +
+                        quote_identifier(table) + " ALTER COLUMN " +
+                        quote_identifier(column.name) + " SET NOT NULL;\n";
+        } else {
+            sql.sqlite_rebuild = true;
+            sql.body +=
+                "-- Rebuild " + quote_identifier(table) + " with " +
+                quote_identifier(column.name) + " " +
+                std::string(sql_type(column.type, false)) +
+                " NOT NULL.\n"
+                "-- Fill the new column while copying the rows. Preserve "
+                "keys, indexes, triggers, and generated ID state.\n";
+        }
+    } else {
+        sql.draft_notes.push_back("new field " + field +
+                                  ": write its column and default");
+    }
+}
+
+drogon::Task<GeneratedSql>
+detect_changes(const DatabaseBackendPtr& database,
+               const std::vector<TableSchema>& tables, bool postgres) {
+    GeneratedSql sql;
+    co_await database->migration_transaction(
+        !postgres, false, [&](DaoTransaction& tx) -> drogon::Task<> {
+            if (postgres) {
+                const auto schema =
+                    co_await execute_on(tx.client(), "SELECT current_schema()");
+                co_await execute_on(
+                    tx.client(),
+                    "SET LOCAL search_path TO " +
+                        quote_identifier(schema[0][0].as<std::string>()));
+            }
+            const auto physical_tables = co_await execute_on(
+                tx.client(),
+                postgres
+                    ? "SELECT table_name FROM _drakoforge_schema ORDER BY "
+                      "table_name"
+                    : "SELECT name FROM sqlite_schema WHERE type = 'table' "
+                      "AND name NOT LIKE 'sqlite_%' ORDER BY name");
+            for (const auto& row : physical_tables) {
+                const auto name = row[0].as<std::string>();
+                if (std::ranges::find(tables, name, &TableSchema::name) ==
+                    tables.end())
+                    sql.draft_notes.push_back(
+                        "removed table " + name +
+                        ": decide whether to rename, archive, or drop it");
+            }
+            for (const auto& table : tables) {
+                const auto rows = co_await execute_on(
+                    tx.client(),
+                    postgres
+                        ? "SELECT attname FROM pg_attribute WHERE attrelid = "
+                          "to_regclass(quote_ident(current_schema()) || '.' || "
+                          "quote_ident($1)) "
+                          "AND attnum > 0 AND NOT attisdropped"
+                        : "SELECT name FROM pragma_table_xinfo(?)",
+                    table.name);
+                if (rows.empty()) {
+                    sql.draft_notes.push_back("new table " + table.name +
+                                              ": decide whether to create it "
+                                              "or rename an existing table");
+                    continue;
+                }
+                auto existing = table;
+                std::erase_if(existing.columns, [&](const auto& column) {
+                    if (std::any_of(
+                            rows.begin(), rows.end(), [&](const auto& row) {
+                                return row[0].template as<std::string>() ==
+                                       column.name;
+                            }))
+                        return false;
+                    generate_column(sql, table.name, column, postgres);
+                    return true;
+                });
+                try {
+                    co_await database->reconcile_table(
+                        tx, existing,
+                        postgres ? SchemaMode::validate
+                                 : SchemaMode::finish_sql);
+                } catch (const std::runtime_error& error) {
+                    const std::string_view reason = error.what();
+                    if (!reason.starts_with(postgres ? "PostgreSQL schema for "
+                                                     : "Schema mismatch for "))
+                        throw;
+                    const auto end =
+                        reason.find("; explicit migration required");
+                    sql.draft_notes.emplace_back(reason.substr(0, end));
+                }
+            }
+        });
+    co_return sql;
 }
 
 void write_files(
@@ -304,7 +513,18 @@ drogon::Task<> require_empty_database(const DatabaseBackendPtr& db) {
 }
 
 drogon::Task<std::vector<std::pair<std::string, std::string>>>
-bootstrap_files(const std::vector<TableSchema>& tables) {
+bootstrap_files(const std::vector<TableSchema>& tables, bool postgres) {
+    if (postgres) {
+        std::string logical = "records-v1\n";
+        for (const auto& table : tables)
+            logical +=
+                table.name + " " + table_schema_fingerprint(table) + "\n";
+        co_return std::vector<std::pair<std::string, std::string>>{
+            {std::string(baseline_id) + ".postgres.sql",
+             detail::render_postgres_baseline(tables)},
+            {"baseline.postgres.schema", std::move(logical)}};
+    }
+
     const auto scratch = co_await open_sqlite_database(":memory:");
     co_await prepare_database(scratch, tables, {}, MigrationMode::apply);
     const auto ddl = co_await execute_on(
@@ -319,23 +539,15 @@ bootstrap_files(const std::vector<TableSchema>& tables) {
     const auto models = co_await execute_on(
         scratch->client(), "SELECT table_name, actual FROM _drakoforge_schema "
                            "ORDER BY table_name");
-    std::string sqlite_baseline, logical = "records-v1\n";
+    std::string sqlite_baseline;
     for (const auto& row : models) {
         const auto name = row[0].as<std::string>();
         sqlite_baseline +=
             name + " " + migration_checksum(row[1].as<std::string>()) + "\n";
     }
-    for (const auto& table : tables)
-        logical += table.name + " " + table_schema_fingerprint(table) + "\n";
-
-    std::vector<std::pair<std::string, std::string>> files;
-    files.emplace_back(std::string(baseline_id) + ".sqlite.sql",
-                       std::move(sqlite));
-    files.emplace_back(std::string(baseline_id) + ".postgres.sql",
-                       detail::render_postgres_baseline(tables));
-    files.emplace_back("baseline.sqlite.schema", std::move(sqlite_baseline));
-    files.emplace_back("baseline.postgres.schema", std::move(logical));
-    co_return files;
+    co_return std::vector<std::pair<std::string, std::string>>{
+        {std::string(baseline_id) + ".sqlite.sql", std::move(sqlite)},
+        {"baseline.sqlite.schema", std::move(sqlite_baseline)}};
 }
 
 }
@@ -353,16 +565,39 @@ SqlMigrationBatch load_sql_migrations(std::span<const MigrationFile> files,
             throw std::runtime_error("duplicate migration sequence number: " +
                                      id);
         previous_number = number;
-        if ((scripts.common && (scripts.sqlite || scripts.postgres)) ||
-            (!scripts.common && !(scripts.sqlite && scripts.postgres)))
+        if (scripts.common && (scripts.sqlite || scripts.postgres))
             throw std::runtime_error(
-                "provide a common SQL file or both variants for " + id);
-        const auto sqlite = statements(
-            (scripts.common ? scripts.common : scripts.sqlite)->contents,
-            false);
-        const auto pg = statements(
-            (scripts.common ? scripts.common : scripts.postgres)->contents,
-            true);
+                "cannot mix common and backend-specific SQL for " + id);
+        const auto& sqlite_file =
+            scripts.common ? scripts.common : scripts.sqlite;
+        const auto& postgres_file =
+            scripts.common ? scripts.common : scripts.postgres;
+        if (!(postgres ? postgres_file : sqlite_file))
+            throw std::runtime_error(
+                "No " + std::string(postgres ? "PostgreSQL" : "SQLite") +
+                " SQL migration variant for " + id);
+        const auto sqlite_header = sqlite_file
+                                       ? migration_header(sqlite_file->contents)
+                                       : MigrationHeader{};
+        const auto postgres_header =
+            postgres_file ? migration_header(postgres_file->contents)
+                          : MigrationHeader{};
+        if (!sqlite_header.draft.empty() || !postgres_header.draft.empty()) {
+            std::string message = "Incomplete SQL migration " + id;
+            if (!sqlite_header.draft.empty())
+                message += "\n  " + std::string(sqlite_file->name) + ": " +
+                           sqlite_header.draft;
+            if (!scripts.common && !postgres_header.draft.empty())
+                message += "\n  " + std::string(postgres_file->name) + ": " +
+                           postgres_header.draft;
+            throw std::runtime_error(message +
+                                     "\nComplete the drafts, then run "
+                                     "app_server migrate to review and apply.");
+        }
+        auto sqlite = sqlite_file ? statements(sqlite_file->contents, false)
+                                  : std::vector<std::string>{};
+        auto pg = postgres_file ? statements(postgres_file->contents, true)
+                                : std::vector<std::string>{};
         const bool automatic =
             std::ranges::all_of(sqlite,
                                 [](const auto& sql) {
@@ -375,9 +610,11 @@ SqlMigrationBatch load_sql_migrations(std::span<const MigrationFile> files,
             id == baseline_id &&
             std::ranges::all_of(sqlite, baseline_statement) &&
             std::ranges::all_of(pg, baseline_statement);
-        const auto fingerprint = [](MigrationFile file) {
-            return migration_checksum(file.name) +
-                   migration_checksum(file.contents);
+        const auto fingerprint = [](const std::optional<MigrationFile>& file) {
+            if (!file)
+                return std::string{};
+            return migration_checksum(file->name) +
+                   migration_checksum(file->contents);
         };
         auto checksum = migration_checksum(
             scripts.common ? fingerprint(*scripts.common)
@@ -385,7 +622,7 @@ SqlMigrationBatch load_sql_migrations(std::span<const MigrationFile> files,
                                  fingerprint(*scripts.postgres));
         batch.migrations.push_back(
             {id,
-             [script = postgres ? pg : sqlite,
+             [script = postgres ? std::move(pg) : std::move(sqlite),
               postgres](MigrationContext& context) -> drogon::Task<> {
                  for (const auto& sql : script) {
                      auto lowered = sql;
@@ -408,7 +645,8 @@ SqlMigrationBatch load_sql_migrations(std::span<const MigrationFile> files,
                  }
              },
              scripts.rebuild, std::move(checksum),
-             (!automatic && !routine_baseline) || scripts.rebuild});
+             sqlite_header.review || postgres_header.review ||
+                 (!automatic && !routine_baseline) || scripts.rebuild});
     }
     const auto name =
         postgres ? "baseline.postgres.schema" : "baseline.sqlite.schema";
@@ -463,7 +701,7 @@ generate_local_sql_migrations(const std::filesystem::path& directory,
         if (!target)
             throw std::runtime_error("missing SQL migration baseline");
         co_await require_empty_database(target);
-        const auto generated = co_await bootstrap_files(tables);
+        const auto generated = co_await bootstrap_files(tables, postgres);
         write_files(directory, generated);
         for (const auto& [name, contents] : generated) {
             std::println("Generated {}", (directory / name).string());
@@ -472,76 +710,50 @@ generate_local_sql_migrations(const std::filesystem::path& directory,
         co_return load_sql_migrations(files, postgres);
     }
 
-    auto scratch_batch = load_sql_migrations(files, false);
-    const auto scratch = co_await open_sqlite_database(":memory:");
-    scratch_batch.policy.scratch = true;
-    co_await prepare_database(scratch, {}, scratch_batch.migrations,
-                              MigrationMode::apply,
-                              std::move(scratch_batch.policy));
-
-    std::string sqlite_sql, postgres_sql;
-    const auto physical_tables = co_await execute_on(
-        scratch->client(), "SELECT name FROM sqlite_schema WHERE type = "
-                           "'table' AND name NOT LIKE 'sqlite_%'");
-    for (const auto& row : physical_tables) {
-        const auto name = row[0].as<std::string>();
-        if (std::ranges::find(tables, name, &TableSchema::name) == tables.end())
-            throw std::runtime_error("removed table " + name +
-                                     "; write an explicit SQL migration");
+    auto batch = load_sql_migrations(files, postgres);
+    DatabaseBackendPtr source_database;
+    if (postgres) {
+        if (!target)
+            throw std::runtime_error("PostgreSQL migration generation requires "
+                                     "the configured database");
+        // PostgreSQL-only history cannot be replayed on SQLite. Inspect its
+        // accepted schema, after checking that all on-disk SQL is already
+        // applied.
+        const auto status =
+            co_await prepare_database(target, tables, batch.migrations,
+                                      MigrationMode::status, batch.policy);
+        if (!status.report.issues.empty())
+            throw std::runtime_error(status.report.issues.front());
+        if (!status.report.pending.empty())
+            co_return batch;
+        source_database = target;
+    } else {
+        source_database = co_await open_sqlite_database(":memory:");
+        auto scratch_policy = batch.policy;
+        scratch_policy.scratch = true;
+        co_await prepare_database(source_database, {}, batch.migrations,
+                                  MigrationMode::apply,
+                                  std::move(scratch_policy));
     }
-    co_await scratch->transaction([&](DaoTransaction& tx) -> drogon::Task<> {
-        for (const auto& table : tables) {
-            const auto rows = co_await execute_on(
-                tx.client(), "SELECT name FROM pragma_table_xinfo(?)",
-                table.name);
-            if (rows.empty())
-                throw std::runtime_error("new table " + table.name +
-                                         "; write an explicit SQL migration");
-            auto existing = table;
-            std::erase_if(existing.columns, [&](const auto& column) {
-                if (std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
-                        return row[0].template as<std::string>() == column.name;
-                    }))
-                    return false;
-                if (!plain_nullable(column))
-                    throw std::runtime_error(
-                        "new field " + table.name + "." + column.name +
-                        "; write an explicit SQL migration");
-                const auto sqlite = add_column(table.name, column, false);
-                const auto pg = add_column(table.name, column, true);
-                if (!automatic_statement(sqlite, false) ||
-                    !automatic_statement(pg, true))
-                    throw std::runtime_error(
-                        "unsupported automatically generated SQL identifier");
-                sqlite_sql += sqlite + ";\n";
-                postgres_sql += pg + ";\n";
-                return true;
-            });
-            co_await scratch->reconcile_table(tx, existing,
-                                              SchemaMode::finish_sql);
-        }
-    });
-    if (sqlite_sql.empty())
-        co_return load_sql_migrations(files, postgres);
+    auto sql = co_await detect_changes(source_database, tables, postgres);
+    if (sql.body.empty() && sql.draft_notes.empty())
+        co_return batch;
 
-    const auto next =
-        std::stoull(scratch_batch.migrations.back().id.substr(0, 14)) + 1;
+    const auto next = std::stoull(batch.migrations.back().id.substr(0, 14)) + 1;
     if (next > 99999999999999ULL)
         throw std::runtime_error("SQL migration IDs exhausted");
-    const auto prefix = std::format("{:014}_add_nullable_fields", next);
-    std::vector<std::pair<std::string, std::string>> generated;
-    if (sqlite_sql == postgres_sql) {
-        generated.emplace_back(prefix + ".sql", std::move(sqlite_sql));
-    } else {
-        generated.emplace_back(prefix + ".sqlite.sql", std::move(sqlite_sql));
-        generated.emplace_back(prefix + ".postgres.sql",
-                               std::move(postgres_sql));
-    }
-    write_files(directory, generated);
-    for (const auto& [name, contents] : generated) {
-        std::println("Generated {}", (directory / name).string());
-        files.push_back({name, contents});
-    }
+    const auto prefix = std::format("{:014}_{}", next,
+                                    sql.review || !sql.draft_notes.empty()
+                                        ? "schema_changes"
+                                        : "add_nullable_fields");
+    const auto suffix = postgres             ? ".postgres.sql"
+                        : sql.sqlite_rebuild ? ".sqlite.rebuild.sql"
+                                             : ".sqlite.sql";
+    const auto name = prefix + suffix;
+    const auto contents = sql.header() + sql.body;
+    write_files(directory, {{name, contents}});
+    std::println("Generated {}", (directory / name).string());
+    files.push_back({name, contents});
     co_return load_sql_migrations(files, postgres);
 }
 

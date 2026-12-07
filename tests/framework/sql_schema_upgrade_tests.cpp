@@ -1,4 +1,5 @@
 #include "framework/db/sql_migrations.h"
+#include "framework/db/database_setup.h"
 #include "support/database_fixture.h"
 #include "support/temporary_directory.h"
 
@@ -171,6 +172,19 @@ std::string rebuild_items(std::string_view definition, std::string_view value) {
            "ALTER TABLE replacement RENAME TO items;";
 }
 
+void write_sources(const TemporaryDirectory& checkout,
+                   const std::vector<MigrationFile>& files) {
+    for (const auto& file : files)
+        std::ofstream(checkout.path() / file.name) << file.contents;
+}
+
+std::string read_source(const TemporaryDirectory& checkout,
+                        std::string_view name) {
+    std::ifstream file(checkout.path() / name, std::ios::binary);
+    REQUIRE(file);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
 }
 
 TEST_CASE("SQL management does not create a missing declared index",
@@ -182,13 +196,17 @@ TEST_CASE("SQL management does not create a missing declared index",
 
     TemporaryDirectory checkout;
     const auto files = db.sources();
-    for (const auto& file : files)
-        std::ofstream(checkout.path() / file.name) << file.contents;
-    CHECK_THROWS(drogon::sync_wait(generate_local_sql_migrations(
-        checkout.path(), files, indexed, db.postgres())));
-    CHECK(std::distance(std::filesystem::directory_iterator(checkout.path()),
-                        std::filesystem::directory_iterator{}) ==
-          static_cast<std::ptrdiff_t>(files.size()));
+    write_sources(checkout, files);
+    CHECK_THROWS_WITH(
+        drogon::sync_wait(generate_local_sql_migrations(
+            checkout.path(), files, indexed, db.postgres(), db.database)),
+        Catch::Matchers::ContainsSubstring("Incomplete SQL migration"));
+    const auto draft = read_source(
+        checkout, db.postgres() ? "00000000000001_schema_changes.postgres.sql"
+                                : "00000000000001_schema_changes.sqlite.sql");
+    CHECK(draft.contains("-- drakoforge:draft"));
+    CHECK(draft.contains("index"));
+    CHECK(db.history() == 1);
     db.rejects(indexed, "index");
 
     const auto index_query =
@@ -319,6 +337,21 @@ TEST_CASE(
     auto next = db.desired;
     next.pop_back();
     next[0].columns.erase(next[0].columns.begin() + 2);
+
+    TemporaryDirectory checkout;
+    const auto sources = db.sources();
+    write_sources(checkout, sources);
+    CHECK_THROWS_WITH(
+        drogon::sync_wait(generate_local_sql_migrations(
+            checkout.path(), sources, next, db.postgres(), db.database)),
+        Catch::Matchers::ContainsSubstring("removed table old_items"));
+    const auto draft = read_source(
+        checkout, db.postgres() ? "00000000000001_schema_changes.postgres.sql"
+                                : "00000000000001_schema_changes.sqlite.sql");
+    CHECK(draft.contains("column obsolete"));
+    CHECK_FALSE(draft.contains("DROP TABLE"));
+    CHECK(db.history() == 1);
+
     db.apply(next,
              "ALTER TABLE items DROP COLUMN obsolete; DROP TABLE old_items;");
     CHECK(db.query("SELECT value FROM items")[0][0].as<std::string>() ==
@@ -417,7 +450,7 @@ TEST_CASE("Changing SQL defaults affects new rows while preserving old values",
     CHECK(result[3][0].isNull());
 }
 
-TEST_CASE("Nullable SQL generation covers populated tables and both dialects",
+TEST_CASE("Nullable SQL generation only targets the configured backend",
           "[sql-migrations]") {
     Upgrade db({table("items", {field("value")})});
     db.query("INSERT INTO items(id, value) VALUES (1, 'keep')");
@@ -430,60 +463,182 @@ TEST_CASE("Nullable SQL generation covers populated tables and both dialects",
 
     TemporaryDirectory checkout;
     const auto sources = db.sources();
-    for (const auto& file : sources)
-        std::ofstream(checkout.path() / file.name) << file.contents;
+    write_sources(checkout, sources);
     const auto generate = [&] {
         return drogon::sync_wait(generate_local_sql_migrations(
-            checkout.path(), sources, next, db.postgres()));
+            checkout.path(), sources, next, db.postgres(), db.database));
     };
 
-    SECTION("An unsupported change prevents generation for the entire edit") {
-        columns.push_back(field("required"));
-        CHECK_THROWS_WITH(generate(), Catch::Matchers::ContainsSubstring(
-                                          "new field items.required"));
-        CHECK(
-            std::distance(std::filesystem::directory_iterator(checkout.path()),
-                          std::filesystem::directory_iterator{}) ==
-            static_cast<std::ptrdiff_t>(sources.size()));
-        CHECK(db.history() == 1);
-        CHECK(db.query("SELECT value FROM items")[0][0].as<std::string>() ==
-              "keep");
-        CHECK_THROWS(db.query("SELECT summary FROM items"));
-    }
-    SECTION("Both files contain the appropriate backend types") {
-        auto batch = generate();
-        REQUIRE(batch.migrations.size() == 2);
-        CHECK_FALSE(batch.migrations.back().requires_confirmation);
-        const auto read = [&](const char* name) {
-            std::ifstream file(checkout.path() / name);
-            REQUIRE(file);
-            return std::string(std::istreambuf_iterator<char>(file), {});
-        };
-        const auto sqlite =
-            read("00000000000001_add_nullable_fields.sqlite.sql");
-        const auto postgres =
-            read("00000000000001_add_nullable_fields.postgres.sql");
-        CHECK(sqlite.contains("ADD COLUMN \"count\" INTEGER;"));
-        CHECK(sqlite.contains("ADD COLUMN \"enabled\" INTEGER;"));
-        CHECK(sqlite.contains("ADD COLUMN \"average\" REAL;"));
-        CHECK(postgres.contains("ADD COLUMN \"count\" BIGINT;"));
-        CHECK(postgres.contains("ADD COLUMN \"enabled\" BOOLEAN;"));
-        CHECK(postgres.contains("ADD COLUMN \"average\" DOUBLE PRECISION;"));
-        REQUIRE(db.run(batch, next, MigrationMode::apply).database);
-        CHECK(db.history() == 2);
-        const auto rows = db.query(
-            "SELECT value, summary, count, enabled, average FROM items");
-        REQUIRE(rows.size() == 1);
-        CHECK(rows[0][0].as<std::string>() == "keep");
-        for (int i = 1; i < 5; ++i)
-            CHECK(rows[0][i].isNull());
+    auto batch = generate();
+    REQUIRE(batch.migrations.size() == 2);
+    CHECK_FALSE(batch.migrations.back().requires_confirmation);
+    constexpr auto sqlite_name =
+        "00000000000001_add_nullable_fields.sqlite.sql";
+    constexpr auto pg_name = "00000000000001_add_nullable_fields.postgres.sql";
+    const auto sql =
+        read_source(checkout, db.postgres() ? pg_name : sqlite_name);
+    CHECK_FALSE(std::filesystem::exists(
+        checkout.path() / (db.postgres() ? sqlite_name : pg_name)));
+    CHECK(sql.contains(db.postgres() ? "ADD COLUMN \"count\" BIGINT;"
+                                     : "ADD COLUMN \"count\" INTEGER;"));
+    CHECK(sql.contains(db.postgres() ? "ADD COLUMN \"enabled\" BOOLEAN;"
+                                     : "ADD COLUMN \"enabled\" INTEGER;"));
+    CHECK(sql.contains(db.postgres()
+                           ? "ADD COLUMN \"average\" DOUBLE PRECISION;"
+                           : "ADD COLUMN \"average\" REAL;"));
+    REQUIRE(db.run(batch, next, MigrationMode::apply).database);
+    CHECK(db.history() == 2);
+    const auto rows =
+        db.query("SELECT value, summary, count, enabled, average FROM items");
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0][0].as<std::string>() == "keep");
+    for (int i = 1; i < 5; ++i)
+        CHECK(rows[0][i].isNull());
 
-        const auto repeated = generate();
-        REQUIRE(repeated.migrations.size() == 2);
-        CHECK(repeated.migrations[1].checksum == batch.migrations[1].checksum);
-        CHECK(db.run(repeated, next, MigrationMode::validate).report.current());
-        CHECK(db.run(repeated, next, MigrationMode::apply).report.current());
+    const auto repeated = generate();
+    REQUIRE(repeated.migrations.size() == 2);
+    CHECK(repeated.migrations[1].checksum == batch.migrations[1].checksum);
+    CHECK(db.run(repeated, next, MigrationMode::validate).report.current());
+    CHECK(db.run(repeated, next, MigrationMode::apply).report.current());
+}
+
+TEST_CASE(
+    "Generated required defaults are reviewed before preserving existing rows",
+    "[sql-migrations]") {
+    Upgrade db({table("items", {field("value")})});
+    db.query("INSERT INTO items(id, value) VALUES (1, 'keep')");
+    auto next = db.desired;
+    auto added = field("required");
+    added.default_value = std::string("O'Reilly");
+    next[0].columns.push_back(added);
+    auto flag = field("flag", ColumnType::boolean);
+    flag.default_value = true;
+    next[0].columns.push_back(flag);
+
+    TemporaryDirectory checkout;
+    const auto sources = db.sources();
+    write_sources(checkout, sources);
+    auto batch = drogon::sync_wait(generate_local_sql_migrations(
+        checkout.path(), sources, next, db.postgres(), db.database));
+    REQUIRE(batch.migrations.size() == 2);
+    CHECK(batch.migrations.back().requires_confirmation);
+    constexpr auto sqlite_name = "00000000000001_schema_changes.sqlite.sql";
+    constexpr auto pg_name = "00000000000001_schema_changes.postgres.sql";
+    const auto sql =
+        read_source(checkout, db.postgres() ? pg_name : sqlite_name);
+    CHECK_FALSE(std::filesystem::exists(
+        checkout.path() / (db.postgres() ? sqlite_name : pg_name)));
+    CHECK(sql.contains("TEXT NOT NULL DEFAULT 'O''Reilly'"));
+    CHECK(sql.contains(db.postgres() ? "BOOLEAN NOT NULL DEFAULT true"
+                                     : "INTEGER NOT NULL DEFAULT 1"));
+    CHECK_THROWS_WITH(
+        db.run(batch, next, MigrationMode::apply),
+        Catch::Matchers::ContainsSubstring("require confirmation"));
+    CHECK(db.history() == 1);
+    CHECK_THROWS(db.query("SELECT required FROM items"));
+
+    auto preview = db.run(batch, next, MigrationMode::status);
+    REQUIRE(preview.report.issues.empty());
+    batch.policy.approved = preview.report.pending;
+    REQUIRE(db.run(batch, next, MigrationMode::apply).database);
+    db.query("INSERT INTO items(id, value) VALUES (2, 'later')");
+    const auto rows = db.query("SELECT required, flag FROM items ORDER BY id");
+    REQUIRE(rows.size() == 2);
+    for (const auto& row : rows) {
+        CHECK(row[0].as<std::string>() == "O'Reilly");
+        CHECK(row[1].as<bool>());
     }
+    CHECK(db.query("SELECT value FROM items WHERE id = 1")[0][0]
+              .as<std::string>() == "keep");
+    batch.policy.approved.reset();
+    CHECK(db.run(batch, next, MigrationMode::apply).report.current());
+    CHECK(db.history() == 2);
+}
+
+TEST_CASE("An incomplete backfill draft holds the whole generated edit",
+          "[sql-migrations]") {
+    Upgrade db({table("items", {field("value")})});
+    db.query("INSERT INTO items(id, value) VALUES (1, 'keep')");
+    auto next = db.desired;
+    next[0].columns.push_back(field("summary", ColumnType::text, true));
+    next[0].columns.push_back(field("required"));
+
+    TemporaryDirectory checkout;
+    auto sources = db.sources();
+    write_sources(checkout, sources);
+    const auto generate = [&] {
+        return drogon::sync_wait(generate_local_sql_migrations(
+            checkout.path(), sources, next, db.postgres(), db.database));
+    };
+    const auto diagnostic =
+        Catch::Matchers::ContainsSubstring("new field items.required");
+    CHECK_THROWS_WITH(generate(), diagnostic);
+    constexpr auto sqlite_name =
+        "00000000000001_schema_changes.sqlite.rebuild.sql";
+    constexpr auto pg_name = "00000000000001_schema_changes.postgres.sql";
+    const auto name = db.postgres() ? pg_name : sqlite_name;
+    const auto draft = read_source(checkout, name);
+    CHECK(draft.contains("-- drakoforge:draft"));
+    CHECK(draft.contains("ADD COLUMN \"summary\" TEXT;"));
+    if (db.postgres()) {
+        CHECK(draft.contains("ADD COLUMN \"required\" TEXT;"));
+        CHECK(draft.contains("ALTER COLUMN \"required\" SET NOT NULL;"));
+    } else {
+        CHECK(draft.contains(
+            "Rebuild \"items\" with \"required\" TEXT NOT NULL"));
+    }
+    CHECK_THROWS_WITH(generate(), diagnostic);
+    CHECK(read_source(checkout, name) == draft);
+    CHECK_FALSE(std::filesystem::exists(
+        checkout.path() / (db.postgres() ? sqlite_name : pg_name)));
+    CHECK(db.history() == 1);
+    CHECK_THROWS(db.query("SELECT summary FROM items"));
+    CHECK(db.query("SELECT value FROM items")[0][0].as<std::string>() ==
+          "keep");
+
+    auto pending = sources;
+    pending.push_back({name, draft});
+    CHECK_THROWS_WITH(load_sql_migrations(pending, db.postgres()), diagnostic);
+    if (!db.postgres()) {
+        ManagedSchema schema;
+        schema.files = pending;
+        const DatabaseTarget target{checkout.path() / "unused.sqlite", {}};
+        CHECK_THROWS_WITH(
+            run_migration_command(target, schema, MigrationMode::status),
+            diagnostic);
+        CHECK_THROWS_WITH(
+            run_migration_command(target, schema, MigrationMode::apply, true),
+            diagnostic);
+        CHECK_FALSE(std::filesystem::exists(target.sqlite_path));
+    }
+
+    std::ofstream(checkout.path() / name)
+        << "-- drakoforge:review\n"
+        << (db.postgres()
+                ? "ALTER TABLE items ADD COLUMN summary TEXT; "
+                  "ALTER TABLE items ADD COLUMN required TEXT; "
+                  "UPDATE items SET required = value; "
+                  "ALTER TABLE items ALTER COLUMN required SET NOT NULL;"
+                : "CREATE TABLE replacement (id INTEGER NOT NULL PRIMARY KEY, "
+                  "value TEXT NOT NULL, summary TEXT, required TEXT NOT NULL, "
+                  "deleted_at TEXT); "
+                  "INSERT INTO replacement SELECT id, value, NULL, value, "
+                  "deleted_at FROM items; "
+                  "DROP TABLE items; ALTER TABLE replacement RENAME TO items;");
+
+    auto batch = generate();
+    auto preview = db.run(batch, next, MigrationMode::status);
+    REQUIRE(preview.report.issues.empty());
+    REQUIRE(preview.report.confirmation_required);
+    batch.policy.approved = preview.report.pending;
+    REQUIRE(db.run(batch, next, MigrationMode::apply).database);
+    CHECK(db.query("SELECT required FROM items")[0][0].as<std::string>() ==
+          "keep");
+    CHECK_THROWS(
+        db.query("INSERT INTO items(id, value) VALUES (2, 'missing')"));
+    batch.policy.approved.reset();
+    CHECK(db.run(batch, next, MigrationMode::apply).report.current());
+    CHECK(db.history() == 2);
 }
 
 TEST_CASE("Retargeting a foreign key rolls back when a parent is missing",

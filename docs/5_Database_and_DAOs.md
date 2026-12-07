@@ -94,22 +94,48 @@ auto page = co_await projects.find()
 ## Evolve a schema
 
 In a development checkout, add a plain optional field to a record and start
-the app. The framework replays the SQL history on a disposable SQLite
-database, generates an addition for the new field, and applies it locally.
-Commit the record change and its generated SQL file together. Generated
-additions cover nullable columns without defaults, indexes, or constraints.
+the app. The framework generates SQL for the configured database only.
+SQLite compares the records against SQL history replayed on an in-memory
+database. PostgreSQL compares them against the configured database's accepted
+schema after checking that its existing migrations are current.
+Commit the record change and its generated SQL file together. Startup only
+applies plain nullable additions automatically. For a simple required field
+with a declared constant default, startup generates complete SQL for review.
+For example, this declaration provides a value for both existing rows and
+future inserts that omit the field.
+
+```cpp
+Default<std::string, SqlText{""}> new_field_added;
+```
+
+For a required field without a default, startup generates a draft with a
+backfill task. Fill in a value for existing rows in the generated file. The
+PostgreSQL draft adds the column before the backfill and enforces
+`NOT NULL` afterward. The SQLite rebuild copies the old rows and fills the
+new column in the same operation.
+
+The generator groups changes found on startup into one migration. A draft
+may contain SQL for changes the framework can infer alongside comments for
+changes that require a decision. Remove the `-- drakoforge:draft` lines after
+completing those steps and keep `-- drakoforge:review` at the top. An unfinished
+draft blocks the whole batch, including when using `migrate --yes`.
 
 Keep forward migrations in `src/app/migrations/`. Use a sortable 14-digit
-sequence followed by a description. Use one `.sql` file for portable SQL, or
-pair `.sqlite.sql` and `.postgres.sql` files with the same stem. For example:
+sequence followed by a description. Generated files use `.sqlite.sql` or
+`.postgres.sql`. A manually written `.sql` file can serve both databases when
+the SQL is portable. You can also pair dialect-specific files with the same
+stem. A database requires a matching file for every migration in its history.
+Keep the original variants of any already-applied migration to preserve its
+checksum. For example:
 
 ```sql
 -- 00000000000002_rename_post_summary.sql
 ALTER TABLE "social_posts" RENAME COLUMN "summary" TO "excerpt";
 ```
 
-Write SQL explicitly for renames, new tables, constraints, backfills, and
-removals. Add or replace a declared `Indexed` index in the SQL migration.
+Complete the generated drafts with explicit SQL for renames, new tables,
+constraints, backfills, and removals. Add or replace a declared `Indexed` index
+in the SQL migration.
 On SQLite, use the DAO index name `idx_<table-name-length>_<table>_<column>`.
 Ordinary multi-column unique indexes on managed tables must match a
 `CompositeUnique` declaration, including indexes with custom names. Drop
@@ -165,8 +191,8 @@ and rebuild with CMake to refresh the embedded list. Re-export the demo app
 after editing its CSP views or embedded documentation.
 
 When a development checkout has no migration files and its database is
-empty, startup with migrations enabled generates a baseline for SQLite and PostgreSQL
-from the current records. Commit the SQL and fingerprint files together.
+empty, startup with migrations enabled generates a baseline and fingerprint
+for the configured database from the current records. Commit both files.
 An existing database with no migration files requires its original baseline
 to be restored before startup can proceed.
 

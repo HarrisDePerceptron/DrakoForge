@@ -1,8 +1,8 @@
 #include "database_backend.h"
+#include "sql_literal.h"
 
 #include <algorithm>
 #include <atomic>
-#include <charconv>
 #include <cctype>
 #include <stdexcept>
 
@@ -25,29 +25,7 @@ namespace {
 
 using detail::quote_identifier;
 using detail::SchemaMode;
-
-template <typename T> std::string sql_literal(const T& value) {
-    if constexpr (std::same_as<T, std::string>) {
-        std::string literal = "'";
-        for (char character : value) {
-            if (character == '\'')
-                literal += '\'';
-            literal += character;
-        }
-        return literal + '\'';
-    } else if constexpr (std::same_as<T, DaoDateTime>) {
-        return sql_literal(detail::format_dao_date_time(value));
-    } else if constexpr (std::same_as<T, double>) {
-        char buffer[64];
-        const auto result =
-            std::to_chars(buffer, buffer + sizeof(buffer), value);
-        if (result.ec != std::errc{})
-            throw std::runtime_error("could not format SQLite real default");
-        return {buffer, result.ptr};
-    } else {
-        return std::to_string(value);
-    }
-}
+using detail::sql_literal;
 
 std::string_view sqlite_type(ColumnType type) {
     switch (type) {
@@ -66,8 +44,9 @@ std::string_view sqlite_type(ColumnType type) {
 std::optional<std::string> sqlite_default(const DatabaseColumn& field) {
     if (!field.default_value)
         return std::nullopt;
-    return std::visit([](const auto& value) { return sql_literal(value); },
-                      *field.default_value);
+    return std::visit(
+        [](const auto& value) { return sql_literal(value, false); },
+        *field.default_value);
 }
 
 std::string normalize_schema_sql(std::string_view sql) {
@@ -313,7 +292,7 @@ class SqliteSchema {
         for (std::size_t i = 0; i < field.enum_labels.size(); ++i) {
             if (i != 0)
                 check += ", ";
-            check += sql_literal(std::string(field.enum_labels[i]));
+            check += sql_literal(std::string(field.enum_labels[i]), false);
         }
         return check + "))";
     }

@@ -78,6 +78,8 @@ TEST_CASE("Local SQL generation emits and reuses a nullable-column migration",
     for (const auto& file : files)
         std::ofstream(directory.path() / file.name) << file.contents;
     auto tables = app_tables(db);
+    auto previous = load_sql_migrations(files, uses_postgres(db));
+    REQUIRE(run(db, previous, tables, MigrationMode::apply).database);
     auto& table =
         *std::ranges::find(tables, "social_posts", &TableSchema::name);
     table.columns.insert(
@@ -85,10 +87,9 @@ TEST_CASE("Local SQL generation emits and reuses a nullable-column migration",
         {"summary", ColumnType::text, true, false, false, false, {}});
     auto generate = [&] {
         return drogon::sync_wait(generate_local_sql_migrations(
-            directory.path(), files, tables, uses_postgres(db)));
+            directory.path(), files, tables, uses_postgres(db), db));
     };
-    const auto previous_count =
-        load_sql_migrations(files, uses_postgres(db)).migrations.size();
+    const auto previous_count = previous.migrations.size();
     auto batch = generate();
     REQUIRE(batch.migrations.size() == previous_count + 1);
     CHECK_FALSE(batch.migrations.back().requires_confirmation);
@@ -100,6 +101,42 @@ TEST_CASE("Local SQL generation emits and reuses a nullable-column migration",
     CHECK(repeated.migrations.back().checksum ==
           batch.migrations.back().checksum);
     CHECK(run(db, repeated, tables, MigrationMode::validate).report.current());
+}
+
+TEST_CASE("Backend-specific files preserve paired checksums and require a "
+          "matching variant",
+          "[sql-migrations]") {
+    const auto embedded = app_migration_files();
+    std::vector<MigrationFile> files(embedded.begin(), embedded.end());
+    const MigrationFile sqlite{"99999999999999_backend.sqlite.sql",
+                               "SELECT 1;"};
+    const MigrationFile postgres{"99999999999999_backend.postgres.sql",
+                                 "SELECT 2;"};
+
+    files.push_back(sqlite);
+    CHECK_THROWS_WITH(load_sql_migrations(files, true),
+                      Catch::Matchers::ContainsSubstring(
+                          "No PostgreSQL SQL migration variant"));
+    const auto sqlite_only = load_sql_migrations(files, false);
+
+    files.push_back(postgres);
+    const auto checksum = migration_checksum(
+        migration_checksum(sqlite.name) + migration_checksum(sqlite.contents) +
+        migration_checksum(postgres.name) +
+        migration_checksum(postgres.contents));
+    CHECK(load_sql_migrations(files, false).migrations.back().checksum ==
+          checksum);
+    CHECK(load_sql_migrations(files, true).migrations.back().checksum ==
+          checksum);
+    CHECK(sqlite_only.migrations.back().checksum != checksum);
+
+    files[files.size() - 2] = postgres;
+    files.pop_back();
+    CHECK_THROWS_WITH(
+        load_sql_migrations(files, false),
+        Catch::Matchers::ContainsSubstring("No SQLite SQL migration variant"));
+    CHECK(load_sql_migrations(files, true).migrations.back().checksum !=
+          checksum);
 }
 
 TEST_CASE(
@@ -223,12 +260,14 @@ TEST_CASE("An empty checkout generates a complete SQL baseline once",
         generate_local_sql_migrations(source, {}, tables, postgres, db));
     REQUIRE(batch.migrations.size() == 1);
     CHECK_FALSE(batch.migrations[0].requires_confirmation);
-    CHECK(
-        std::filesystem::exists(source / "00000000000000_baseline.sqlite.sql"));
-    CHECK(std::filesystem::exists(source /
-                                  "00000000000000_baseline.postgres.sql"));
-    CHECK(std::filesystem::exists(source / "baseline.sqlite.schema"));
-    CHECK(std::filesystem::exists(source / "baseline.postgres.schema"));
+    CHECK(std::filesystem::exists(
+              source / "00000000000000_baseline.sqlite.sql") == !postgres);
+    CHECK(std::filesystem::exists(
+              source / "00000000000000_baseline.postgres.sql") == postgres);
+    CHECK(std::filesystem::exists(source / "baseline.sqlite.schema") ==
+          !postgres);
+    CHECK(std::filesystem::exists(source / "baseline.postgres.schema") ==
+          postgres);
     REQUIRE(run(db, batch, tables, MigrationMode::apply).database);
     auto repeated = drogon::sync_wait(
         generate_local_sql_migrations(source, {}, tables, postgres, db));

@@ -1,4 +1,5 @@
 #include "database_backend.h"
+#include "sql_literal.h"
 
 #include <algorithm>
 #include <atomic>
@@ -13,32 +14,7 @@ namespace {
 
 using detail::quote_identifier;
 using detail::SchemaMode;
-
-template <typename T> std::string sql_literal(const T& value) {
-    if constexpr (std::same_as<T, std::string>) {
-        std::string literal = "E'";
-        for (char character : value) {
-            if (character == '\'' || character == '\\')
-                literal += character;
-            literal += character;
-        }
-        return literal + '\'';
-    } else if constexpr (std::same_as<T, DaoDateTime>) {
-        return sql_literal(detail::format_dao_date_time(value));
-    } else if constexpr (std::same_as<T, double>) {
-        char buffer[64];
-        const auto result =
-            std::to_chars(buffer, buffer + sizeof(buffer), value);
-        if (result.ec != std::errc{})
-            throw std::runtime_error(
-                "could not format PostgreSQL real default");
-        return {buffer, result.ptr};
-    } else if constexpr (std::same_as<T, bool>) {
-        return value ? "true" : "false";
-    } else {
-        return std::to_string(value);
-    }
-}
+using detail::sql_literal;
 
 constexpr std::string_view timestamp_sql =
     "to_char(clock_timestamp() AT TIME ZONE 'UTC', "
@@ -73,8 +49,9 @@ std::string column_definition(const DatabaseColumn& column,
         sql += " UNIQUE";
     if (column.default_value)
         sql += " DEFAULT " +
-               std::visit([](const auto& value) { return sql_literal(value); },
-                          *column.default_value);
+               std::visit(
+                   [](const auto& value) { return sql_literal(value, true); },
+                   *column.default_value);
     if (column.foreign_key) {
         sql +=
             " REFERENCES " +
@@ -87,7 +64,7 @@ std::string column_definition(const DatabaseColumn& column,
         sql += " CHECK (" + name + " IN (";
         std::string separator;
         for (auto label : column.enum_labels) {
-            sql += separator + sql_literal(std::string(label));
+            sql += separator + sql_literal(std::string(label), true);
             separator = ", ";
         }
         sql += "))";
