@@ -37,6 +37,10 @@ concept SetupDao = std::same_as<Dao, std::remove_cvref_t<Dao>> &&
                        static_cast<TableSchemaFactory>(&Dao::schema);
                    };
 
+template <typename Arg>
+concept SetupAggregate =
+    std::is_aggregate_v<Arg> && std::same_as<Arg, std::remove_cvref_t<Arg>>;
+
 struct AggregateFieldProbe {
     template <typename T> operator T() const;
 };
@@ -99,19 +103,12 @@ template <typename Aggregate> struct SetupDaoAggregate {
     }
 };
 
-template <typename Arg, typename Config>
-void add_setup_dao(SchemaBuilder& builder) {
+template <typename Arg> void add_setup_dao(SchemaBuilder& builder) {
     if constexpr (SetupDao<Arg>) {
         builder.add_dao<Arg>();
-    } else if constexpr (std::is_aggregate_v<Arg> &&
-                         std::same_as<Arg, std::remove_cvref_t<Arg>>) {
+    } else if constexpr (SetupAggregate<Arg>) {
         using Aggregate = SetupDaoAggregate<Arg>;
         Aggregate::add_schemas(builder, typename Aggregate::Indices{});
-    } else {
-        static_assert(
-            is_setup_borrow<Arg, Config>,
-            "Setup expects DAO values, DAO aggregates, const Config&, "
-            "or const ServerRuntime&");
     }
 }
 
@@ -197,9 +194,8 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
                 bool yes = false) const {
         const auto config = load_config<Config>(root);
         const auto resolved = resolve_server_config(root, config.server);
-        return run_migration_command(
-            {resolved.database_path, config.postgres_connection},
-            this->schema(), mode, yes);
+        return run_migration_command(resolved.database, this->schema(), mode,
+                                     yes);
     }
 
     int run_server(const std::filesystem::path& root) const {
@@ -217,17 +213,15 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
         return run_http_server(
             drogon::app(), root, config.server,
             [this, &root, &config](ServerRuntime& runtime) -> drogon::Task<> {
-                DatabaseTarget target{runtime.config().database_path,
-                                      config.postgres_connection};
-                const auto mode =
-                    target.startup_mode(config.migrate_on_startup);
+                const auto& resolved = runtime.config();
+                const auto mode = resolved.database_startup_mode;
                 auto schema = this->schema();
                 std::filesystem::path source;
                 if (schema.uses_sql() &&
                     std::filesystem::is_regular_file(root / "xmake.lua"))
                     source = root / "src/app/migrations";
                 auto result = co_await prepare_managed_database(
-                    std::move(target), schema, mode, std::move(source));
+                    resolved.database, schema, mode, std::move(source));
                 const auto services =
                     co_await setup_(*result.database, config, runtime);
                 for (const auto& register_routes : route_modules_)
@@ -243,22 +237,10 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
 
 template <typename Config> class DrakoForgeApp<Config, void> {
   public:
-    template <typename Initialize>
-        requires std::invocable<Initialize&, const PreparedDatabase&,
-                                const Config&, const ServerRuntime&>
-    auto setup(
-        Initialize initialize,
-        std::span<const MigrationFile> (*files)() = app_migration_files) const {
-        using Task = std::invoke_result_t<Initialize&, const PreparedDatabase&,
-                                          const Config&, const ServerRuntime&>;
-        using Services = std::remove_cvref_t<drogon::await_result_t<Task>>;
-        return DrakoForgeApp<Config, Services>{std::move(initialize), files};
-    }
-
     template <typename Services, typename... Args>
-        requires(!std::invocable<drogon::Task<Services> (*)(Args...),
-                                 const PreparedDatabase&, const Config&,
-                                 const ServerRuntime&>)
+        requires((detail::SetupDao<Args> || detail::SetupAggregate<Args> ||
+                  detail::is_setup_borrow<Args, Config>) &&
+                 ...)
     auto setup(
         drogon::Task<Services> (*initialize)(Args...),
         std::span<const MigrationFile> (*files)() = app_migration_files) const {
@@ -270,7 +252,7 @@ template <typename Config> class DrakoForgeApp<Config, void> {
             },
             files};
         app.daos([](SchemaBuilder& builder) {
-            (detail::add_setup_dao<Args, Config>(builder), ...);
+            (detail::add_setup_dao<Args>(builder), ...);
         });
         return app;
     }

@@ -159,7 +159,7 @@ schema write privileges. The serving role needs read access to the schema
 and migration history tables in addition to its normal application access.
 
 The deployed app uses the SQL files embedded at build time. PostgreSQL startup
-validates the schema by default. Set `migrate_on_startup` to `false` for shared
+validates the schema by default. Set `server.database.migrate_on_startup` to `false` for shared
 SQLite databases.
 
 The framework's `drakoforge.embed_migrations` Xmake rule compiles the embedded

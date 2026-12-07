@@ -63,10 +63,16 @@ drogon::Task<int> setup_overlapping_bundle(DaoBundle<5>, TestDao<3>) {
     co_return 42;
 }
 
-drogon::Task<int> setup_legacy(const PreparedDatabase&, const TestConfig&,
-                               const ServerRuntime&) {
-    co_return 42;
-}
+template <typename Initializer>
+concept HasAppSetup =
+    requires(DrakoForgeApp<TestConfig> app, Initializer initialize) {
+        app.setup(initialize, nullptr);
+    };
+
+using PreparedDatabaseInitializer = drogon::Task<int> (*)(
+    const PreparedDatabase&, const TestConfig&, const ServerRuntime&);
+
+static_assert(!HasAppSetup<PreparedDatabaseInitializer>);
 
 struct StartupFixture {
     test_support::TemporaryDirectory directory;
@@ -97,12 +103,13 @@ TEST_CASE("An inferred DAO cannot also be explicitly registered",
     CHECK_THROWS_AS(app.schema(), std::invalid_argument);
 }
 
-TEST_CASE("A prepared-database initializer can declare DAOs explicitly",
+TEST_CASE("Typed setup can register additional migration tables explicitly",
           "[app-setup]") {
-    auto app = DrakoForgeApp<TestConfig>{}.setup(setup_legacy, nullptr);
-    app.daos([](SchemaBuilder& schema) { schema.add_dao<TestDao<1>>(); });
+    auto app = DrakoForgeApp<TestConfig>{}.setup(setup_daos, nullptr);
+    app.daos([](SchemaBuilder& schema) { schema.add_dao<TestDao<5>>(); });
     CHECK(app.schema().tables ==
-          std::vector<TableSchemaFactory>{&TestDao<1>::schema});
+          std::vector<TableSchemaFactory>{
+              &TestDao<1>::schema, &TestDao<3>::schema, &TestDao<5>::schema});
 }
 
 TEST_CASE("Startup initializes each DAO once before creating services",

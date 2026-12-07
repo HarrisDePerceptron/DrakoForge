@@ -53,8 +53,10 @@ APP_SITE_NAME="Local Books" xmake run app_server
 ## Environment overrides
 
 Settings resolve from the process environment, then `.env`, then
-`config.json`, then C++ defaults. Prefix the uppercase name of a top-level
-field with `APP_`. For example, `test_user` maps to `APP_TEST_USER`.
+`config.json`, then C++ defaults. To name an override, join the uppercase
+members of its field path with underscores and add the `APP_` prefix.
+For example, `test_user` maps to `APP_TEST_USER` and `server.port` maps to
+`APP_SERVER_PORT`.
 
 Use one `KEY=VALUE` per line in `.env`. Blank lines and lines beginning with
 `#` are ignored. Outer single or double quotes preserve whitespace and special
@@ -65,8 +67,10 @@ fields use JSON values.
 APP_SERVER='{"port":8081,"log_level":"warn","worker_threads":8}'
 ```
 
-`APP_SERVER` replaces the entire `server` object. Fields omitted from the
-override use the C++ defaults.
+`APP_SERVER` replaces the entire `server` object. Omitted fields use the
+C++ defaults. Within a source, a nested field override such as
+`APP_SERVER_PORT=8082` is applied after its parent object. A process-level
+`APP_SERVER` also replaces any `.env` settings under `server`.
 
 ## Server settings
 
@@ -94,7 +98,7 @@ Start the app with `xmake run app_server`. It listens on
 | `log_level` | `info` |
 | `jwt_lifetime_seconds` | `1800` (valid range 1–86400) |
 | `state_directory` | `.local` |
-| `database_filename` | `users.sqlite3` inside the state directory |
+| `database` | SQLite at `users.sqlite3` inside the state directory |
 | `public_directory` | `public` |
 | `public_url_prefix` | `/public/` |
 | `uploads_subdirectory` | `uploads` inside the public directory |
@@ -130,22 +134,52 @@ value with `openssl rand -hex 32`. Keep secrets out of `config.json`. See
 The C++ namespace is a build setting. It defaults to `App` and can be changed
 with `xmake f --app_namespace=MyApp`.
 
-## PostgreSQL
+## Database
+
+The default backend is SQLite. Set `server.database.sqlite.filename` to use
+a different filename inside `server.state_directory`. SQLite applies pending
+migrations at startup by default.
 
 PostgreSQL is experimental and requires a build configured with
-`xmake f --postgresql=y`. The application uses SQLite by default. To start
-with PostgreSQL, provision
-a separate database and set `APP_POSTGRES_CONNECTION` in the environment or
-ignored `.env` file. Use PostgreSQL keyword/value connection settings, such
-as `host=127.0.0.1 port=5432 dbname=drakoforge user=drakoforge`. The database
-role that initializes or upgrades the schema needs DDL privileges. Once
-the schema matches, a serving role can reopen it with schema usage and the
-normal table and sequence permissions, plus SELECT access to the framework’s
-migration history and schema tables. Keep passwords out of tracked files.
-Run `app_server migrate` before starting the app with PostgreSQL. Set
-`APP_MIGRATE_ON_STARTUP=true` for a disposable PostgreSQL development database,
-or `APP_MIGRATE_ON_STARTUP=false` to require a migration step for SQLite.
-Existing SQLite data stays in the SQLite database.
+`xmake f --postgresql=y`. Provision a database and set the backend and its
+connection settings in `config.json`.
+
+```json
+{
+  "server": {
+    "database": {
+      "backend": "postgres",
+      "postgres": {
+        "host": "127.0.0.1",
+        "port": 5432,
+        "database": "drakoforge",
+        "user": "drakoforge"
+      }
+    }
+  }
+}
+```
+
+The named fields require `database` and `user`. The host defaults to
+`127.0.0.1` and also accepts a Unix socket directory. The port defaults to
+`5432`. Use `PGPASSWORD` or `PGPASSFILE` for credentials with named fields.
+
+A non-empty `server.database.postgres.connection_string` takes precedence
+over the named fields. Use libpq keyword/value or URI syntax. Supply sensitive
+values through the process environment or ignored `.env` file.
+
+```dotenv
+APP_SERVER_DATABASE_BACKEND=postgres
+APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING='host=127.0.0.1 port=5432 dbname=drakoforge user=drakoforge password=replace-me'
+```
+
+Run `xmake run app_server migrate` before starting PostgreSQL. The migration
+role needs DDL privileges. Once the schema matches, a serving role needs
+schema usage, normal table and sequence permissions, and SELECT access to
+the framework's migration history and schema tables. PostgreSQL validates
+the schema at startup by default. Set `APP_SERVER_DATABASE_MIGRATE_ON_STARTUP=true`
+to apply pending migrations at startup on a disposable PostgreSQL development
+database, or set it to `false` to require a separate migration step for SQLite.
 
 Drogon 1.9.14 supplies PostgreSQL SQLSTATE for server-reported query errors.
 The HTTP layer returns `409 Conflict` for integrity constraint violations

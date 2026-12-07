@@ -88,19 +88,31 @@ class TestApp {
         // This executable owns its configuration and temporary filesystem.
         for (const auto* name :
              {"APP_SERVER", "APP_TEST_USER", "APP_TEST_PASSWORD",
-              "APP_POSTGRES_CONNECTION", "APP_MIGRATE_ON_STARTUP"}) {
+              "APP_SERVER_BIND_ADDRESS", "APP_SERVER_PORT",
+              "APP_SERVER_LOG_LEVEL", "APP_SERVER_STATE_DIRECTORY",
+              "APP_SERVER_DATABASE", "APP_SERVER_DATABASE_BACKEND",
+              "APP_SERVER_DATABASE_SQLITE",
+              "APP_SERVER_DATABASE_SQLITE_FILENAME",
+              "APP_SERVER_DATABASE_POSTGRES",
+              "APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING",
+              "APP_SERVER_DATABASE_MIGRATE_ON_STARTUP"}) {
             if (unsetenv(name) != 0)
                 throw std::runtime_error(
                     "Could not clear E2E environment overrides");
         }
         if (const auto* connection = std::getenv("TEST_POSTGRES_CONNECTION");
             connection && *connection) {
-            if (setenv("APP_POSTGRES_CONNECTION", connection, 1) != 0)
+            if (setenv("APP_SERVER_DATABASE_BACKEND", "postgres", 1) != 0 ||
+                setenv("APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING",
+                       connection, 1) != 0)
                 throw std::runtime_error(
                     "Could not set the E2E database connection");
             if (forge().migrate(root_.path(), MigrationMode::apply) != 0)
                 throw std::runtime_error("Could not prepare the E2E database");
         }
+        const auto settings = load_config<Config>(root_.path());
+        database_ =
+            resolve_server_config(root_.path(), settings.server).database;
         if (setenv("APP_JWT_SECRET", std::string(64, '1').c_str(), 1) != 0)
             throw std::runtime_error("Could not set the E2E signing key");
 
@@ -147,16 +159,10 @@ class TestApp {
     drogon::HttpClient& client() const { return *client_; }
 
     drogon::Task<DatabaseBackendPtr> database() const {
-        if (const auto* connection = std::getenv("APP_POSTGRES_CONNECTION");
-            connection && *connection)
-            co_return co_await open_postgres_database(connection);
-        co_return co_await open_sqlite_database(this->database_path());
-    }
-
-    fs::path database_path() const {
-        const ServerConfig defaults;
-        return root_.path() / defaults.state_directory /
-               defaults.database_filename;
+        if (!database_.postgres_connection.empty())
+            co_return co_await open_postgres_database(
+                database_.postgres_connection);
+        co_return co_await open_sqlite_database(database_.sqlite_path);
     }
 
   private:
@@ -166,6 +172,7 @@ class TestApp {
     }
 
     TemporaryRoot root_;
+    DatabaseTarget database_;
     std::atomic<bool> stopping_{false};
     std::atomic<bool> loop_started_{false};
     std::atomic_flag shutdown_queued_;

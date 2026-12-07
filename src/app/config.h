@@ -3,7 +3,6 @@
 #include "app_namespace.h"
 #include "framework/http/server.h"
 
-#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -13,8 +12,6 @@ struct Config {
     std::string test_user;
     std::string test_password;
     ServerConfig server;
-    std::string postgres_connection;
-    std::optional<bool> migrate_on_startup;
 
     void validate() const {
         server.validate();

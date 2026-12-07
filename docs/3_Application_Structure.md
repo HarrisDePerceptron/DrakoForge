@@ -19,13 +19,13 @@ The application defines records, business rules, and HTTP endpoints. The framewo
 
 `src/main.cpp` forwards `argc` and `argv` to `forge().run(argc, argv)`.
 The framework handles HTTP startup and the `migrate` commands.
-In `src/app/server/server.h`, `forge()` registers the service initializer
-with `.setup(initialize_services)` and passes the app to
-`register_app_routes()`. The initializer takes `Daos` by value. Its fields declare the managed
+In `src/app/server/server.h`, `forge()` wires `.setup(setup_server)` and
+passes the app to `register_app_routes()`. The setup function takes `Daos` by
+value and calls `initialize_services()`. The DAO fields declare the managed
 schema. Route registration uses `.routes(...)` to declare the route modules.
 
 For HTTP startup, the framework creates the `ServerRuntime`, prepares the
-database at the resolved path, and awaits the app's service initializer.
+configured database, and awaits the app's service initializer.
 It then calls route modules in registration order. Each module takes the
 runtime and can also take the service container. Applications that manage
 their own startup can call `run_http_server()` directly.

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -43,8 +44,10 @@ inline std::string read_json_file(const std::filesystem::path& path) {
     return {std::istreambuf_iterator<char>(input), {}};
 }
 
-inline std::string environment_name(std::string_view key) {
-    std::string name = "APP_";
+inline std::string environment_name(std::string_view parent,
+                                    std::string_view key) {
+    std::string name(parent);
+    name += '_';
     for (const char character : key) {
         if (character >= 'a' && character <= 'z') {
             name += static_cast<char>(character - 'a' + 'A');
@@ -55,32 +58,49 @@ inline std::string environment_name(std::string_view key) {
     return name;
 }
 
-template <class T> void apply_environment(T& config) {
-    std::size_t index = 0;
-    glz::for_each_field(config, [&index](auto& field) {
-        const auto name = environment_name(glz::reflect<T>::keys[index++]);
-        const auto* configured = std::getenv(name.c_str());
-        if (!configured)
-            return;
+struct EnvAssignment {
+    std::string value;
+    std::size_t line;
+};
 
+using Dotenv = std::map<std::string, EnvAssignment>;
+
+template <class T>
+void apply_environment(T& config, std::string_view parent, Dotenv& dotenv,
+                       bool use_dotenv = true) {
+    std::size_t index = 0;
+    glz::for_each_field(config, [&](auto& field) {
+        const auto name =
+            environment_name(parent, glz::reflect<T>::keys[index++]);
+        const auto* process_value = std::getenv(name.c_str());
+        // Remove reflected settings so they cannot become process overrides on
+        // a subsequent load. A process parent masks the dotenv subtree.
+        const auto assignment = dotenv.extract(name);
+        const auto* configured = process_value;
+        if (!configured && use_dotenv && !assignment.empty())
+            configured = assignment.mapped().value.c_str();
         using Field = std::remove_cvref_t<decltype(field)>;
-        if constexpr (std::same_as<Field, std::string> ||
-                      std::same_as<Field, std::optional<std::string>>) {
-            field = std::string(configured);
-        } else {
-            const std::string_view json(configured);
-            Field replacement{};
-            if (glz::validate_json(json) || glz::read_json(replacement, json)) {
-                throw std::runtime_error("invalid value for " + name);
+        if (configured) {
+            if constexpr (std::same_as<Field, std::string> ||
+                          std::same_as<Field, std::optional<std::string>>) {
+                field = std::string(configured);
+            } else {
+                const std::string_view json(configured);
+                Field replacement{};
+                if (glz::validate_json(json) ||
+                    glz::read_json(replacement, json))
+                    throw std::runtime_error("invalid value for " + name);
+                field = std::move(replacement);
             }
-            field = std::move(replacement);
         }
+        if constexpr (glz::reflectable<Field>)
+            apply_environment(field, name, dotenv,
+                              use_dotenv && !process_value);
     });
 }
 
-}
-
-inline void load_environment(const std::filesystem::path& env_path) {
+template <class Accept>
+void read_environment(const std::filesystem::path& env_path, Accept accept) {
     if (!std::filesystem::exists(env_path))
         return;
     std::ifstream input(env_path);
@@ -113,24 +133,30 @@ inline void load_environment(const std::filesystem::path& env_path) {
             value = value.substr(1, value.size() - 2);
         }
 
-        if (setenv(std::string(name).c_str(), std::string(value).c_str(), 0) !=
-            0) {
-            throw std::runtime_error("could not load .env assignment on line " +
-                                     std::to_string(line_number));
-        }
+        accept(name, value, line_number);
     }
     if (input.bad())
         throw std::runtime_error("could not read .env");
 }
 
-template <glz::reflectable T> T read_config(const std::filesystem::path& path) {
-    const auto json = config_detail::read_json_file(path);
+inline void export_environment(const std::string& name,
+                               const std::string& value, std::size_t line) {
+    if (setenv(name.c_str(), value.c_str(), 0) != 0)
+        throw std::runtime_error("could not load .env assignment on line " +
+                                 std::to_string(line));
+}
+
+template <glz::reflectable T>
+T read_config(const std::filesystem::path& path, Dotenv dotenv) {
+    const auto json = read_json_file(path);
     T config{};
     if (glz::validate_json(json) || glz::read_json(config, json)) {
         throw std::runtime_error("invalid config.json fields or JSON syntax");
     }
 
-    config_detail::apply_environment(config);
+    apply_environment(config, "APP", dotenv);
+    for (const auto& [name, assignment] : dotenv)
+        export_environment(name, assignment.value, assignment.line);
     if constexpr (requires(const T& value) {
                       { value.validate() } -> std::same_as<void>;
                   }) {
@@ -139,9 +165,30 @@ template <glz::reflectable T> T read_config(const std::filesystem::path& path) {
     return config;
 }
 
+}
+
+inline void load_environment(const std::filesystem::path& env_path) {
+    config_detail::read_environment(
+        env_path, [](auto name, auto value, auto line) {
+            config_detail::export_environment(std::string(name),
+                                              std::string(value), line);
+        });
+}
+
+template <glz::reflectable T> T read_config(const std::filesystem::path& path) {
+    return config_detail::read_config<T>(path, {});
+}
+
 template <glz::reflectable T> T load_config(const std::filesystem::path& root) {
-    load_environment(root / ".env");
-    return read_config<T>(root / "config.json");
+    config_detail::Dotenv dotenv;
+    config_detail::read_environment(
+        root / ".env", [&dotenv](auto name, auto value, auto line) {
+            dotenv.try_emplace(
+                std::string(name),
+                config_detail::EnvAssignment{std::string(value), line});
+        });
+    return config_detail::read_config<T>(root / "config.json",
+                                         std::move(dotenv));
 }
 
 }

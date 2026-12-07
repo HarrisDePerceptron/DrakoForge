@@ -110,6 +110,113 @@ TEST_CASE("Glaze rejects invalid application and server configuration",
                       "invalid value for APP_SERVER");
 }
 
+TEST_CASE("Nested environment overrides follow source and field precedence",
+          "[config]") {
+    TemporaryDirectory temporary;
+    SavedEnvironment server("APP_SERVER");
+    SavedEnvironment port("APP_SERVER_PORT");
+    SavedEnvironment connection(
+        "APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING");
+    REQUIRE(unsetenv("APP_SERVER") == 0);
+    REQUIRE(unsetenv("APP_SERVER_PORT") == 0);
+    REQUIRE(unsetenv("APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING") == 0);
+
+    std::ofstream(temporary.path() / "config.json")
+        << R"({"server":{"port":9000,"log_level":"warn"}})";
+    const auto env = temporary.path() / ".env";
+    std::ofstream(env)
+        << "APP_SERVER='{\"port\":9001,\"database\":{\"backend\":\"postgres\"}}"
+           "'\n"
+           "APP_SERVER_PORT=9002\n"
+           "APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING='dbname=from-env'\n";
+
+    const auto from_dotenv = load_config<Config>(temporary.path()).server;
+    CHECK(from_dotenv.port == 9002);
+    CHECK(from_dotenv.log_level == "info");
+    CHECK(from_dotenv.database.backend == "postgres");
+    CHECK(from_dotenv.database.postgres.connection_string == "dbname=from-env");
+    CHECK(std::getenv("APP_SERVER_PORT") == nullptr);
+
+    REQUIRE(setenv("APP_SERVER_PORT", "9003", 1) == 0);
+    const auto with_port = load_config<Config>(temporary.path()).server;
+    CHECK(with_port.port == 9003);
+    CHECK(with_port.database.postgres.connection_string == "dbname=from-env");
+
+    REQUIRE(setenv("APP_SERVER", R"({"port":9004})", 1) == 0);
+    REQUIRE(unsetenv("APP_SERVER_PORT") == 0);
+    const auto from_process = load_config<Config>(temporary.path()).server;
+    CHECK(from_process.port == 9004);
+    CHECK(from_process.database.backend == "sqlite");
+    CHECK(from_process.database.postgres.connection_string.empty());
+
+    REQUIRE(setenv("APP_SERVER_PORT", "9005", 1) == 0);
+    REQUIRE(setenv("APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING",
+                   "dbname=from-process", 1) == 0);
+    const auto with_children = load_config<Config>(temporary.path()).server;
+    CHECK(with_children.port == 9005);
+    CHECK(with_children.database.postgres.connection_string ==
+          "dbname=from-process");
+
+    REQUIRE(setenv("APP_SERVER_PORT", "invalid", 1) == 0);
+    CHECK_THROWS_WITH(load_config<Config>(temporary.path()),
+                      "invalid value for APP_SERVER_PORT");
+}
+
+TEST_CASE("SQLite resolves its file under the private state directory",
+          "[config][database-config]") {
+    TemporaryDirectory temporary;
+    ServerConfig config;
+    const auto root = std::filesystem::canonical(temporary.path());
+    CHECK(resolve_server_config(root, config).database.sqlite_path ==
+          root / ".local/users.sqlite3");
+    CHECK(resolve_server_config(root, config).database_startup_mode ==
+          MigrationMode::apply);
+
+    config.state_directory = "private";
+    config.database.sqlite.filename = "example.sqlite3";
+    config.database.migrate_on_startup = false;
+    const auto custom = resolve_server_config(root, config);
+    CHECK(custom.database.postgres_connection.empty());
+    CHECK(custom.database.sqlite_path == root / "private/example.sqlite3");
+    CHECK(custom.database_startup_mode == MigrationMode::validate);
+
+    for (const auto* filename :
+         {"../escape.sqlite3", "empty", "request-cache"}) {
+        config.database.sqlite.filename = filename;
+        CHECK_THROWS(resolve_server_config(root, config));
+    }
+}
+
+TEST_CASE("PostgreSQL resolves named fields or a preferred connection string",
+          "[config][database-config]") {
+    TemporaryDirectory temporary;
+    ServerConfig config;
+    config.database.backend = "postgres";
+    CHECK_THROWS(resolve_server_config(temporary.path(), config));
+
+    auto& postgres = config.database.postgres;
+    postgres.host = "/path with spaces";
+    postgres.database = "app's db";
+    postgres.user = "a\\b";
+    const auto named = resolve_server_config(temporary.path(), config);
+    CHECK(named.database.sqlite_path.empty());
+    CHECK(
+        named.database.postgres_connection ==
+        R"(host='/path with spaces' port=5432 dbname='app\'s db' user='a\\b')");
+    CHECK(named.database_startup_mode == MigrationMode::validate);
+
+    postgres.port = 65536;
+    CHECK_THROWS(resolve_server_config(temporary.path(), config));
+    postgres.connection_string = "postgresql://user@localhost/other";
+    config.database.migrate_on_startup = true;
+    const auto preferred = resolve_server_config(temporary.path(), config);
+    CHECK(preferred.database.postgres_connection == postgres.connection_string);
+    CHECK(preferred.database_startup_mode == MigrationMode::apply);
+
+    postgres.connection_string.clear();
+    CHECK_THROWS(resolve_server_config(temporary.path(), config));
+}
+
 TEST_CASE("The framework loads a config with just the fields it declares",
           "[config]") {
     TemporaryDirectory temporary;

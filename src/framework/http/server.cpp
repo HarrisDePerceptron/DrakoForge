@@ -92,13 +92,39 @@ fs::path resolve_child(const fs::path& directory, const std::string& name) {
     return path;
 }
 
+std::string quote_connection_value(std::string_view value) {
+    std::string quoted = "'";
+    for (const char character : value) {
+        if (character == '\\' || character == '\'')
+            quoted += '\\';
+        quoted += character;
+    }
+    quoted += '\'';
+    return quoted;
+}
+
+DatabaseTarget resolve_database(const fs::path& state,
+                                const DatabaseConfig& config) {
+    if (config.backend == "sqlite")
+        return {resolve_child(state, config.sqlite.filename), {}};
+
+    const auto& postgres = config.postgres;
+    if (!postgres.connection_string.empty())
+        return {{}, postgres.connection_string};
+
+    return {{},
+            "host=" + quote_connection_value(postgres.host) +
+                " port=" + std::to_string(postgres.port) +
+                " dbname=" + quote_connection_value(postgres.database) +
+                " user=" + quote_connection_value(postgres.user)};
+}
+
 ResolvedServerConfig resolve_config(const fs::path& root,
                                     const ServerConfig& config) {
     validate_url_prefix(config.public_url_prefix);
-    if (!valid_segment(config.database_filename) ||
-        !valid_url_segment(config.uploads_subdirectory) ||
+    if (!valid_url_segment(config.uploads_subdirectory) ||
         !valid_segment(config.request_cache_subdirectory)) {
-        throw std::runtime_error("server database, uploads, and request cache "
+        throw std::runtime_error("server uploads and request cache "
                                  "names must be single path components");
     }
     require_positive_number(config.max_upload_bytes,
@@ -117,16 +143,19 @@ ResolvedServerConfig resolve_config(const fs::path& root,
         throw std::runtime_error(
             "server public and private directories must be separate");
     }
-    const auto database = resolve_child(state, config.database_filename);
+    auto database = resolve_database(state, config.database);
     const auto document_root = resolve_child(state, "empty");
     const auto cache = resolve_child(state, config.request_cache_subdirectory);
-    if (database == document_root || cache == document_root ||
-        database == cache) {
+    if (database.sqlite_path == document_root || cache == document_root ||
+        database.sqlite_path == cache) {
         throw std::runtime_error("server database, document root, and request "
                                  "cache paths must be distinct");
     }
 
-    return {database,
+    const auto mode = database.startup_mode(config.database.migrate_on_startup);
+    return {std::move(database),
+            mode,
+            state,
             document_root,
             cache,
             public_directory,
@@ -176,6 +205,31 @@ void ServerConfig::validate() const {
     require_positive_number(jwt_lifetime_seconds, 86400,
                             "server.jwt_lifetime_seconds");
     parse_log_level(log_level);
+
+    if (database.backend == "sqlite") {
+        if (!valid_segment(database.sqlite.filename))
+            throw std::runtime_error("server.database.sqlite.filename must be "
+                                     "a single path component");
+    } else if (database.backend == "postgres") {
+        const auto& postgres = database.postgres;
+        if (postgres.connection_string.contains('\0'))
+            throw std::runtime_error("server.database.postgres.connection_"
+                                     "string contains a null byte");
+        if (postgres.connection_string.empty()) {
+            require_positive_number(postgres.port, 65535,
+                                    "server.database.postgres.port");
+            const auto valid = [](const std::string& value) {
+                return !value.empty() && !value.contains('\0');
+            };
+            if (!valid(postgres.host) || !valid(postgres.database) ||
+                !valid(postgres.user))
+                throw std::runtime_error("server.database.postgres requires a "
+                                         "host, database, and user");
+        }
+    } else {
+        throw std::runtime_error(
+            "server.database.backend must be sqlite or postgres");
+    }
 }
 
 ResolvedServerConfig resolve_server_config(const fs::path& root,
@@ -196,7 +250,7 @@ int run_http_server(drogon::HttpAppFramework& server, const fs::path& root,
 
     // Check filesystem identity before mounting static files, including
     // case-insensitive aliases.
-    const auto state = resolved.database_path.parent_path();
+    const auto& state = resolved.state_directory;
     if (contains_existing_directory(resolved.public_directory,
                                     fs::canonical(root)) ||
         contains_existing_directory(resolved.public_directory, state) ||
