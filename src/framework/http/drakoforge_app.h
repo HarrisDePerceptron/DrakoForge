@@ -210,6 +210,20 @@ decltype(auto) route_argument(ServerRuntime& runtime,
             route_fields(services));
 }
 
+template <typename Services>
+void register_route_group(ServerRuntime& runtime, const Services& services,
+                          void (*group)(ServerRuntime&)) {
+    RouteDependencies dependencies;
+    if constexpr (std::is_aggregate_v<Services>) {
+        glz::apply(
+            [&dependencies](const auto&... fields) {
+                (dependencies.add(fields), ...);
+            },
+            route_fields(services));
+    }
+    dependencies.run(runtime, group);
+}
+
 }
 
 template <typename Config, typename Services = void> class DrakoForgeApp {
@@ -252,6 +266,18 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
                  !std::same_as<void (*)(Args...),
                                void (*)(ServerRuntime&, const Services&)>)
     DrakoForgeApp& routes(void (*)(Args...)) = delete;
+
+    DrakoForgeApp& route(void (*group)(ServerRuntime&)) & {
+        return this->routes(
+            [group](ServerRuntime& runtime, const Services& services) {
+                detail::register_route_group(runtime, services, group);
+            });
+    }
+
+    DrakoForgeApp route(void (*group)(ServerRuntime&)) && {
+        this->route(group);
+        return std::move(*this);
+    }
 
     ManagedSchema schema() const {
         SchemaBuilder builder;

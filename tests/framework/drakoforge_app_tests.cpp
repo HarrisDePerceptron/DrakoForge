@@ -4,7 +4,7 @@
 #include "support/temporary_directory.h"
 
 #include <catch2/catch_test_macros.hpp>
-#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <memory>
 
@@ -115,6 +115,61 @@ struct StartupFixture {
     TestConfig config;
 };
 
+}
+
+TEST_CASE("A route group injects dependencies and invokes modules in order",
+          "[app-routes]") {
+    StartupFixture fixture;
+    const auto calls = std::make_shared<std::vector<int>>();
+    struct Dependencies {
+        std::shared_ptr<std::vector<int>> calls;
+        RouteServices values;
+        int count;
+    };
+    const Dependencies dependencies{calls, {99, std::make_unique<int>(17)}, 3};
+
+    detail::register_route_group(
+        fixture.runtime, dependencies, +[](ServerRuntime& runtime) {
+            runtime.route(
+                +[](const Tokens& tokens, ServerRuntime& module_runtime,
+                    std::shared_ptr<std::vector<int>> calls, int count) {
+                    CHECK(&tokens == &module_runtime.tokens());
+                    calls->push_back(count);
+                });
+            runtime.route(+[](const RouteServices& values,
+                              const std::shared_ptr<std::vector<int>>& calls) {
+                calls->push_back(*values.limit);
+            });
+        });
+
+    CHECK(*calls == std::vector<int>{3, 17});
+    CHECK_THROWS_AS(fixture.runtime.route(+[](ServerRuntime&) {}),
+                    std::logic_error);
+}
+
+TEST_CASE(
+    "A route group rejects a missing exact dependency and clears its scope",
+    "[app-routes]") {
+    StartupFixture fixture;
+    const RouteServices dependencies{1, std::make_unique<int>(2)};
+    CHECK_THROWS_WITH(detail::register_route_group(
+                          fixture.runtime, dependencies,
+                          +[](ServerRuntime& runtime) {
+                              runtime.route(+[](long) { FAIL("Module ran"); });
+                          }),
+                      Catch::Matchers::StartsWith("Missing route dependency:"));
+    CHECK_THROWS_AS(fixture.runtime.route(+[](int) {}), std::logic_error);
+}
+
+TEST_CASE("A route group rejects an ambiguous dependency", "[app-routes]") {
+    StartupFixture fixture;
+    CHECK_THROWS_WITH(
+        detail::register_route_group(
+            fixture.runtime, AmbiguousRouteServices{1, 2},
+            +[](ServerRuntime& runtime) {
+                runtime.route(+[](int) { FAIL("Module ran"); });
+            }),
+        Catch::Matchers::StartsWith("Ambiguous route dependency:"));
 }
 
 TEST_CASE("Setup parameters declare DAO schemas in parameter order",

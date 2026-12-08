@@ -26,9 +26,9 @@ setup_server(Daos daos, const Config& config, const ServerRuntime& runtime) {
 }
 
 inline auto forge() {
-    auto app = DrakoForgeApp<Config>{}.setup(setup_server);
-    register_app_routes(app);
-    return app;
+    return DrakoForgeApp<Config>{}
+        .setup(setup_server)
+        .route(register_app_routes);
 }
 
 }

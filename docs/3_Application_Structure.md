@@ -20,21 +20,19 @@ The application defines records, business rules, and HTTP endpoints. The framewo
 
 `src/main.cpp` forwards `argc` and `argv` to `forge().run(argc, argv)`.
 The framework handles HTTP startup and the `migrate` commands.
-In `src/app/server/server.h`, `forge()` wires `.setup(setup_server)` and
-passes the app to `register_app_routes()`. The setup function takes `Daos` by
-value and calls `initialize_services()`. The DAO fields declare the managed
-schema. Route registration uses `.routes(...)` to declare the route modules.
+In `src/app/server/server.h`, `forge()` chains `.setup(setup_server)` and
+`.route(register_app_routes)`. The setup function takes `Daos` by value and
+calls `initialize_services()`. The DAO fields declare the managed schema.
 
 For HTTP startup, the framework creates the `ServerRuntime`, prepares the
 configured database, and awaits the app's service initializer.
-It then calls route modules in registration order. For a named function
-registered with `.routes(...)`, the framework supplies `ServerRuntime&` and
-`const Tokens&` and matches other parameters by exact type against the
-top-level fields returned by setup. Each requested type must have one match.
-Use distinct types for dependencies that would otherwise share a type. Copy a
-value or bind an owning service handle with `.with(...)` when an HTTP handler
-needs it after registration. Applications that manage their own startup can
-call `run_http_server()` directly.
+`register_app_routes(ServerRuntime&)` then calls `runtime.route(...)` for each
+module in order. The framework supplies `ServerRuntime&` and `const Tokens&`
+and matches other parameters by exact type against the top-level fields
+returned by setup. A missing or ambiguous match fails startup. Modules
+registered directly with the app builder's `.routes(...)` check dependencies
+at compile time. Bind owning service handles or copy values with `.with(...)`
+when a handler needs a dependency after route registration.
 
 ## Follow a request
 

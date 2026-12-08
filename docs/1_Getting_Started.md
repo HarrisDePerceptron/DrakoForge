@@ -94,11 +94,12 @@ to the existing `std::make_shared<Services>()` call.
 
 Expose the initialized `books` handle as a `std::shared_ptr<const BookService>`
 field on `AppDependencies` in `setup_server()`. Declare `register_book_routes()`
-in `src/app/server/routes/route.h` and register it by name. The framework matches
-the service parameter to the setup result by type.
+in `src/app/server/routes/route.h` and register it by name inside
+`register_app_routes()`. The framework matches the service parameter to the
+setup result by type.
 
 ```cpp
-.routes(route_detail::register_book_routes)
+runtime.route(route_detail::register_book_routes);
 ```
 
 ## Run and call the endpoint
