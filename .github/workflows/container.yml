@@ -36,6 +36,7 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
       - name: Build the runtime image
+        if: github.ref_type == 'tag'
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
@@ -66,6 +67,7 @@ jobs:
           outputs: type=cacheonly
           no-cache-filters: test
       - name: Check runtime size and smoke test Compose
+        if: github.ref_type == 'tag'
         env:
           APP_IMAGE: drakoforge:ci-${{ matrix.arch }}
         run: |
@@ -77,10 +79,10 @@ jobs:
           fi
           bash scripts/smoke_container.sh
       - name: Export the verified image
-        if: github.event_name == 'push'
+        if: github.ref_type == 'tag'
         run: docker image save "drakoforge:ci-${{ matrix.arch }}" | gzip -1 > image.tar.gz
       - name: Upload the verified image
-        if: github.event_name == 'push'
+        if: github.ref_type == 'tag'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: image-${{ matrix.arch }}
@@ -131,7 +133,7 @@ jobs:
 
   publish:
     name: Publish to GitHub Container Registry
-    if: github.event_name == 'push'
+    if: github.ref_type == 'tag'
     needs: [verify, postgres-minimum]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -181,16 +183,7 @@ jobs:
         run: |
           docker compose --env-file /dev/null pull
           bash scripts/smoke_container.sh
-      - name: Update the branch or release tag
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the release image
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/drakoforge"
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-            if [[ "$head" != "$GITHUB_SHA" ]]; then
-              echo "A newer commit is on main. Leaving the main tag unchanged."
-              exit 0
-            fi
-          fi
           docker buildx imagetools create --tag "$image:$GITHUB_REF_NAME" "$APP_IMAGE"

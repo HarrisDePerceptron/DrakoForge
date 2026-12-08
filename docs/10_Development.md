@@ -70,8 +70,8 @@ Container Registry image. Use a recent Docker Engine with Buildx and Compose v2.
 # Build and run from this checkout.
 docker compose up --build --wait
 
-# Or run the published image matching your machine.
-export APP_IMAGE=ghcr.io/harrisdeperceptron/drakoforge:main
+# Or replace v1.0.0 with the release you want to run.
+export APP_IMAGE=ghcr.io/harrisdeperceptron/drakoforge:v1.0.0
 docker compose pull
 docker compose up --no-build --wait
 ```
@@ -94,13 +94,14 @@ backup, stop the service and back up both volumes before upgrading.
 
 ## Container CI and releases
 
-GitHub Actions builds and tests on native Linux AMD64 and ARM64. Pull requests
-run the checks. Passing pushes to `main` and release tags such as `v1.0.0`
-publish to GitHub Container Registry. Each publish lists the multi-platform
-digest in the workflow summary. To pin a version or roll back, set `APP_IMAGE`
-to `ghcr.io/harrisdeperceptron/drakoforge@sha256:<digest>`, then rerun the
-pull and start commands. Restore a compatible backup if a newer image changed
-the database schema.
+GitHub Actions runs Docker-based SQLite and PostgreSQL tests on pull requests,
+pushes to `main`, and release tag pushes. Release tags such as `v1.0.0` also
+build and smoke-test the runtime image on native Linux AMD64 and ARM64. After
+the tests pass, CI publishes the image to GitHub Container Registry and lists
+the multi-platform digest in the workflow summary. To pin a version or roll
+back, set `APP_IMAGE` to `ghcr.io/harrisdeperceptron/drakoforge@sha256:<digest>`,
+then rerun the pull and start commands. Restore a compatible backup if a newer
+image changed the database schema.
 
 The first published package is private by default. A package administrator can
 make it public in its settings for anonymous pulls. For a private package, sign
