@@ -65,6 +65,7 @@ ENTRYPOINT ["node", "/usr/local/lib/drakoforge/dev.mjs"]
 
 FROM database-toolchain AS dependencies
 COPY xmake.lua xmake-requires.lock ./
+COPY src/framework/xmake/ ./src/framework/xmake/
 RUN xmake f -y -m release --toolchain=gcc --postgresql="$ENABLE_POSTGRESQL"
 
 # Export this target to refresh a platform lock without compiling the app.
