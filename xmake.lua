@@ -235,11 +235,13 @@ end)
 before_prepare(function(target)
 	import("core.project.depend")
 	local ctl = path.join(target:pkg("drogon"):installdir(), "bin", "drogon_ctl")
+	local pkgenvs = target:pkgenvs()
 	for view, generated in pairs(target:data("drogon.views")) do
 		depend.on_changed(function()
 			local output = path.directory(generated)
 			os.mkdir(output)
-			os.vrunv(ctl, {"create", "view", view, "-o", output, "-n", "AppViews"})
+			os.vrunv(ctl, {"create", "view", view, "-o", output, "-n", "AppViews"},
+				{addenvs = pkgenvs})
 		end, {files = {view, ctl}, dependfile = generated .. ".d",
 			changed = not os.isfile(generated)})
 	end
