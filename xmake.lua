@@ -65,7 +65,9 @@ on_install(function(pkg)
 		local pg = assert(pkg:dep("libpq"):fetch(), "Xmake libpq package is unavailable")
 		local include_dir = assert(find_path("libpq-fe.h", table.join(pg.includedirs or {}, pg.sysincludedirs or {})),
 			"Xmake libpq package is missing libpq-fe.h")
-		local library = assert(find_library(pg.links, pg.linkdirs, {
+		-- The libpq package also ships ECPG libraries.
+		local names = pkg:is_plat("windows") and {"pq", "libpq"} or "pq"
+		local library = assert(find_library(names, pg.linkdirs, {
 			plat = pkg:plat(),
 			kind = pkg:is_plat("windows") and "static" or "shared"
 		}), "Xmake libpq package is missing its link library")
