@@ -78,7 +78,18 @@ RUN --mount=type=cache,id=drakoforge-xmake-downloads-${TARGETARCH},target=/root/
     --mount=type=cache,id=drakoforge-xmake-installed-${GCC_VERSION}-${TARGETARCH}-postgresql-${ENABLE_POSTGRESQL},target=/root/.xmake/packages,sharing=locked \
     set --; \
     if [ "$XMAKE_VERBOSE" = 1 ]; then set -- -v; fi; \
-    xmake f "$@" -y -m release --toolchain=gcc --postgresql="$ENABLE_POSTGRESQL" \
+    touch /tmp/xmake-config-start \
+    && (xmake f "$@" -y -m release --toolchain=gcc --postgresql="$ENABLE_POSTGRESQL" || { \
+        result=$?; \
+        find /root/.xmake/cache/packages -type f -path '*/installdir.failed/logs/install.txt' \
+            -newer /tmp/xmake-config-start -exec sh -c ' \
+                for log do \
+                    printf "\nXmake package build log: %s\n" "$log"; \
+                    grep -niEm 20 "^FAILED:|error:|killed|no space left" "$log" || true; \
+                    tail -n 80 "$log"; \
+                done' sh {} +; \
+        exit "$result"; \
+    }) \
     && mkdir /xmake-installed \
     && cp -a /root/.xmake/packages/. /xmake-installed/
 
