@@ -99,7 +99,7 @@ in `src/app/server/routes/route.h` and register it by name inside
 setup result by type.
 
 ```cpp
-runtime.route(route_detail::register_book_routes);
+runtime.route(register_book_routes);
 ```
 
 ## Run and call the endpoint

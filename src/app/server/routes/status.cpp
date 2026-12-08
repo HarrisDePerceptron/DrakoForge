@@ -6,7 +6,7 @@
 
 #include <map>
 
-namespace APP_NAMESPACE::route_detail {
+namespace APP_NAMESPACE {
 
 namespace {
 

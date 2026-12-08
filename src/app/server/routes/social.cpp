@@ -17,7 +17,7 @@
 #include <string_view>
 #include <utility>
 
-namespace APP_NAMESPACE::route_detail {
+namespace APP_NAMESPACE {
 
 namespace {
 
