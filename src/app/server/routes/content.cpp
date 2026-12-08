@@ -1,13 +1,15 @@
-#include "app_namespace.h"
-#include "app/server/routes.h"
-#include "framework/http/json_response.h"
-#include "framework/http/server_runtime.h"
-#include "framework/support/log.h"
+#include "route.h"
+
 #include "app/services/content_client.h"
+#include "framework/http/json_response.h"
+#include "framework/support/log.h"
 
 #include <drogon/drogon.h>
 
+#include <functional>
+
 namespace APP_NAMESPACE {
+
 namespace {
 
 using namespace drogon;

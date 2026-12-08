@@ -4,6 +4,8 @@
         "log_level": "info",
         "jwt_lifetime_seconds": 1800
     },
-    "test_user": "test_user",
-    "test_password": "test_password"
+    "application": {
+        "test_user": "test_user",
+        "test_password": "test_password"
+    }
 }

@@ -1,12 +1,18 @@
-#include "app/server/routes.h"
-#include "framework/http/server_runtime.h"
+#include "route.h"
+
+#ifdef APP_INCLUDE_DOCS
 #include "docs_content.h"
 
 #include <drogon/drogon.h>
 
 #include <algorithm>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace APP_NAMESPACE {
+
 namespace {
 
 using namespace drogon;
@@ -65,3 +71,4 @@ void register_docs_routes(ServerRuntime& runtime) {
 }
 
 }
+#endif

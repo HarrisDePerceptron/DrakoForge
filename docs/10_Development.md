@@ -70,15 +70,16 @@ Container Registry image. Use a recent Docker Engine with Buildx and Compose v2.
 # Build and run from this checkout.
 docker compose up --build --wait
 
-# Or run the published image matching your machine.
-export APP_IMAGE=ghcr.io/harrisdeperceptron/drakoforge:main
+# Or replace v1.0.0 with the release you want to run.
+export APP_IMAGE=ghcr.io/harrisdeperceptron/drakoforge:v1.0.0
 docker compose pull
 docker compose up --no-build --wait
 ```
 
 Open <http://127.0.0.1:8080>. Run `docker compose logs app` to find the demo
 username and password printed on first startup. The container generates a
-password unless you set both `APP_TEST_USER` and `APP_TEST_PASSWORD`. Set
+password unless you set both `APP_APPLICATION_TEST_USER` and
+`APP_APPLICATION_TEST_PASSWORD`. Set
 `APP_HOST_PORT` to use a different loopback port.
 
 Set `APP_JWT_SECRET` to a stable key generated with `openssl rand -hex 32` to keep
@@ -93,13 +94,14 @@ backup, stop the service and back up both volumes before upgrading.
 
 ## Container CI and releases
 
-GitHub Actions builds and tests on native Linux AMD64 and ARM64. Pull requests
-run the checks. Passing pushes to `main` and release tags such as `v1.0.0`
-publish to GitHub Container Registry. Each publish lists the multi-platform
-digest in the workflow summary. To pin a version or roll back, set `APP_IMAGE`
-to `ghcr.io/harrisdeperceptron/drakoforge@sha256:<digest>`, then rerun the
-pull and start commands. Restore a compatible backup if a newer image changed
-the database schema.
+GitHub Actions runs Docker-based SQLite and PostgreSQL tests on pull requests,
+pushes to `main`, and release tag pushes. Release tags such as `v1.0.0` also
+build and smoke-test the runtime image on native Linux AMD64 and ARM64. After
+the tests pass, CI publishes the image to GitHub Container Registry and lists
+the multi-platform digest in the workflow summary. To pin a version or roll
+back, set `APP_IMAGE` to `ghcr.io/harrisdeperceptron/drakoforge@sha256:<digest>`,
+then rerun the pull and start commands. Restore a compatible backup if a newer
+image changed the database schema.
 
 The first published package is private by default. A package administrator can
 make it public in its settings for anonymous pulls. For a private package, sign
@@ -110,19 +112,42 @@ run the Compose smoke test against the local runtime image. The smoke test
 uses `curl`, `jq`, and `openssl`.
 
 ```sh
-docker buildx build --target test --output type=cacheonly .
+docker buildx build --target test-sqlite --output type=cacheonly .
 APP_IMAGE=drakoforge:local docker compose build
 APP_IMAGE=drakoforge:local bash scripts/smoke_container.sh
 ```
 
 When changing C++ dependencies, regenerate the Xmake lock on both Linux
-architectures. Run the following from a native runner for each platform, using
-the updated lock from the first run as input to the second. Commit the result
-with the dependency changes.
+architectures. On each native runner, export the SQLite-only and PostgreSQL
+locks into separate directories, then merge the entries for that platform into
+`xmake-requires.lock`. Keep both Drogon configuration keys and the `libpq`
+dependency entries.
 
 ```sh
-lock_output=$(mktemp -d)
-docker buildx build --target dependency-lock --output "type=local,dest=$lock_output" .
-cp "$lock_output/xmake-requires.lock" xmake-requires.lock
-rm -r "$lock_output"
+sqlite_lock=$(mktemp -d)
+postgres_lock=$(mktemp -d)
+docker buildx build --target dependency-lock --output "type=local,dest=$sqlite_lock" .
+docker buildx build --build-arg ENABLE_POSTGRESQL=y --target dependency-lock \
+  --output "type=local,dest=$postgres_lock" .
 ```
+
+## PostgreSQL integration tests
+
+Configure with `xmake f --postgresql=y` to have Xmake build the `libpq` client
+library. Integration tests also need a running PostgreSQL server. For a local
+Compose image, set `ENABLE_POSTGRESQL=y` when building. The published runtime
+image uses SQLite.
+
+```sh
+docker buildx build --build-arg ENABLE_POSTGRESQL=y --target test \
+  --no-cache-filter test --output type=cacheonly .
+```
+
+Use a disposable PostgreSQL 17 database to match CI. Set
+`TEST_POSTGRES_CONNECTION` when running `xmake run app_tests` to exercise the
+shared DAO and CRUD cases against PostgreSQL. The test runner creates isolated
+schemas in that database. Set `TEST_POSTGRES_CONNECTION` when running
+`xmake run app_e2e_tests` against a separate empty database or schema. Drop the
+disposable databases after testing. The container test stage runs both
+backends. For the restricted-role regression test, use a disposable
+PostgreSQL test user with `CREATEROLE`.

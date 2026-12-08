@@ -133,6 +133,24 @@ class BaseDao<Record, Derived, options>::FindBuilder
         return std::move(*this).append(detail::OrderBy<member>{direction});
     }
 
+    template <auto member>
+        requires std::is_member_object_pointer_v<decltype(member)> &&
+                 record_member<member> && text_member<member> &&
+                 (!std::same_as<Modifiers, detail::TextSearch> && ...)
+    auto search_text(std::string term) && {
+        return std::move(*this).append(
+            detail::TextSearch{glz::get_name<member>(), std::move(term)});
+    }
+
+    template <auto member>
+        requires std::is_member_object_pointer_v<decltype(member)> &&
+                 record_member<member> && text_member<member>
+    auto
+    order_by_case_insensitive(SortDirection direction = SortDirection::asc) && {
+        return std::move(*this).append(
+            detail::OrderBy<member>{direction, true});
+    }
+
     auto include_deleted() && {
         return std::move(*this).append(detail::IncludeDeleted{});
     }

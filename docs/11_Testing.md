@@ -33,9 +33,9 @@ Run the test from the project root.
 xmake run app_e2e_tests '[todo-example]'
 ```
 
-The fixture starts the app through `serve()` and gives it a temporary SQLite
-database. `e2e_response_item()` checks the HTTP status and returns the single
-item from the JSON response.
+The fixture starts the app through `forge().run_server(root, server, settings)`
+and gives it a temporary SQLite database. `e2e_response_item()` checks the HTTP
+status and returns the single item from the JSON response.
 
 ## Where tests belong
 
@@ -45,8 +45,9 @@ E2E tests for real app workflows. [Software Engineering at Google](https://absei
 
 | Location | What to test there |
 | --- | --- |
-| `tests/*_tests.cpp` | Business rules, database behavior, and framework contracts. The synthetic widget routes exercise generic CRUD independently of app features. |
-| `tests/e2e/` | Real endpoints through `serve()`. For example, sign in, create a todo list, and read it back. |
+| `tests/app/` | Application configuration, demo accounts, and service behavior. |
+| `tests/framework/` | Framework contracts, including DAO and database adapter behavior, configuration, workers, JWT, uploads, HTTP routing, and generic CRUD through synthetic widget routes. |
+| `tests/e2e/` | Real endpoints through `forge().run_server(root, server, settings)`. For example, sign in, create a todo list, and read it back. |
 | `tests/support/` | Shared fixtures and helpers, including the widget model, HTTP clients, and test password hasher. |
 | `scripts/smoke_container.sh` | The packaged app, its static assets, and persistence after container recreation. |
 

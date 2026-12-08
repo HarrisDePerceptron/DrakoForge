@@ -37,6 +37,22 @@ using BatchCallback = std::function<drogon::Task<>(const DaoTransaction&)>;
 
 using CompositeUniqueness = std::vector<std::vector<std::string>>;
 
+struct TableSchema {
+    std::string name;
+    std::vector<DatabaseColumn> columns;
+    CompositeUniqueness composite;
+};
+
+namespace detail {
+enum class SchemaMode { legacy, apply, validate, finish_sql };
+}
+
+struct RankedTextSearch {
+    std::string predicate;
+    std::string rank;
+    std::string pattern;
+};
+
 class DatabaseBackend {
   public:
     virtual ~DatabaseBackend() = default;
@@ -45,6 +61,12 @@ class DatabaseBackend {
     virtual std::string parameter(std::size_t index) const = 0;
     virtual std::string contains_text(std::string_view column,
                                       std::size_t index) const = 0;
+    virtual std::string case_folded_text(std::string_view column) const = 0;
+    // The term and the returned pattern are bound at the respective indices.
+    virtual RankedTextSearch
+    ranked_text_search(std::string_view column, std::size_t term_index,
+                       std::size_t pattern_index,
+                       std::string_view term) const = 0;
     virtual std::string null_safe_equal(std::string_view column,
                                         std::size_t index) const = 0;
     virtual drogon::Task<> transaction(TransactionCallback work) = 0;
@@ -53,6 +75,14 @@ class DatabaseBackend {
     virtual drogon::Task<> initialize_table(std::string table,
                                             std::vector<DatabaseColumn> columns,
                                             CompositeUniqueness composite) = 0;
+    virtual drogon::Task<> migration_transaction(bool write, bool rebuild,
+                                                 TransactionCallback work) = 0;
+    virtual drogon::Task<> reconcile_table(const DaoTransaction& tx,
+                                           const TableSchema& table,
+                                           detail::SchemaMode mode) = 0;
+    virtual drogon::Task<>
+    refresh_migration_timestamps(const DaoTransaction& tx,
+                                 std::string table) const = 0;
     virtual std::optional<std::reference_wrapper<drogon::Mutex>>
     query_gate() const {
         return std::nullopt;
@@ -64,9 +94,36 @@ using DatabaseBackendPtr = std::shared_ptr<DatabaseBackend>;
 drogon::Task<DatabaseBackendPtr>
 open_sqlite_database(std::filesystem::path path);
 
+drogon::Task<DatabaseBackendPtr>
+open_postgres_database(std::string connection_info);
+
 namespace detail {
 
 std::string quote_identifier(std::string_view identifier);
+
+inline RankedTextSearch make_ranked_text_search(const DatabaseBackend& backend,
+                                                std::string_view column,
+                                                std::size_t term_index,
+                                                std::size_t pattern_index,
+                                                std::string_view term) {
+    const auto value = backend.case_folded_text(column);
+    const auto query = backend.case_folded_text(backend.parameter(term_index));
+    const auto pattern_marker =
+        backend.case_folded_text(backend.parameter(pattern_index));
+    std::string pattern = "%";
+    for (const char character : term) {
+        if (character == '!' || character == '%' || character == '_')
+            pattern += '!';
+        pattern += character;
+    }
+    pattern += '%';
+
+    return {value + " LIKE " + pattern_marker + " ESCAPE '!'",
+            "CASE WHEN " + value + " = " + query + " THEN 0 WHEN substr(" +
+                value + ", 1, length(" + query + ")) = " + query +
+                " THEN 1 ELSE 2 END",
+            std::move(pattern)};
+}
 
 using QueryValue =
     std::variant<std::nullptr_t, std::int64_t, double, bool, std::string>;
@@ -88,11 +145,43 @@ drogon::Task<drogon::orm::Result> await_query(Awaiter query) {
     co_return std::move(*result);
 }
 
+// Text-format integral parameters let PostgreSQL infer the target width
+// from the expression, instead of requiring the binder's binary width.
+template <typename T>
+void bind_argument(drogon::orm::internal::SqlBinder& binder,
+                   drogon::orm::ClientType client_type, const T& value) {
+    using Scalar = typename Nullable<T>::Type;
+    if constexpr (std::integral<Scalar>) {
+        if (client_type == drogon::orm::ClientType::PostgreSQL) {
+            const auto bind_scalar = [&](Scalar scalar) {
+                if constexpr (std::same_as<Scalar, bool>)
+                    binder << std::string(scalar ? "true" : "false");
+                else
+                    binder << std::to_string(scalar);
+            };
+            if constexpr (std::same_as<T, Scalar>) {
+                bind_scalar(value);
+            } else if (value) {
+                bind_scalar(*value);
+            } else {
+                binder << nullptr;
+            }
+            return;
+        }
+    }
+    binder << value;
+}
+
 template <typename... Args>
 drogon::Task<drogon::orm::Result>
 execute_on(const drogon::orm::DbClientPtr& client, std::string sql,
            Args... args) {
-    co_return co_await await_query(client->execSqlCoro(sql, args...));
+    if (client->type() != drogon::orm::ClientType::PostgreSQL)
+        co_return co_await await_query(client->execSqlCoro(sql, args...));
+    auto binder = *client << sql;
+    (bind_argument(binder, client->type(), args), ...);
+    co_return co_await await_query(
+        drogon::orm::internal::SqlAwaiter(std::move(binder)));
 }
 
 inline drogon::Task<drogon::orm::Result>
@@ -100,7 +189,11 @@ execute_bound_on(const drogon::orm::DbClientPtr& client, std::string sql,
                  std::vector<QueryValue> values) {
     auto binder = *client << sql;
     for (const auto& value : values) {
-        std::visit([&](const auto& argument) { binder << argument; }, value);
+        std::visit(
+            [&](const auto& argument) {
+                bind_argument(binder, client->type(), argument);
+            },
+            value);
     }
     co_return co_await await_query(
         drogon::orm::internal::SqlAwaiter(std::move(binder)));

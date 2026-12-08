@@ -6,6 +6,7 @@ services:
       context: .
       target: development
       args:
+        ENABLE_POSTGRESQL: ${ENABLE_POSTGRESQL:-n}
         DEV_UID: ${DEV_UID:-1000}
         DEV_GID: ${DEV_GID:-1000}
     init: true
@@ -13,7 +14,25 @@ services:
     ports:
       - "127.0.0.1:${APP_DEV_PORT:-8081}:8080"
     environment:
-      APP_SERVER: '{"bind_address":"0.0.0.0","state_directory":"/dev-state"}'
+      APP_APPLICATION:
+      APP_APPLICATION_TEST_USER:
+      APP_APPLICATION_TEST_PASSWORD:
+      APP_SERVER:
+      APP_SERVER_BIND_ADDRESS: ${APP_SERVER_BIND_ADDRESS:-0.0.0.0}
+      APP_SERVER_STATE_DIRECTORY: ${APP_SERVER_STATE_DIRECTORY:-/dev-state}
+      APP_SERVER_DATABASE:
+      APP_SERVER_DATABASE_BACKEND:
+      APP_SERVER_DATABASE_MIGRATE_ON_STARTUP:
+      APP_SERVER_DATABASE_SQLITE:
+      APP_SERVER_DATABASE_SQLITE_FILENAME:
+      APP_SERVER_DATABASE_POSTGRES:
+      APP_SERVER_DATABASE_POSTGRES_HOST:
+      APP_SERVER_DATABASE_POSTGRES_PORT:
+      APP_SERVER_DATABASE_POSTGRES_DATABASE:
+      APP_SERVER_DATABASE_POSTGRES_USER:
+      APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING:
+      PGPASSWORD:
+      PGPASSFILE:
     volumes:
       - .:/work
       - dev-build:/work/build

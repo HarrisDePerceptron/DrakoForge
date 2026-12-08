@@ -8,13 +8,15 @@ SocialPostDao::feed(std::int64_t user, PageQuery page,
                     std::optional<std::int64_t> author) const& {
     auto rows = co_await this->read_views(
         user, page.fetch_limit(), page.offset(),
-        author ? " AND p.author_id = ?4" : "", author.value_or(0));
+        author ? " AND p.author_id = " + this->parameter(4) : "",
+        author.value_or(0));
     co_return page.finish(std::move(rows));
 }
 
 drogon::Task<std::optional<PostView>>
 SocialPostDao::view(std::int64_t user, std::int64_t post) const& {
-    auto rows = co_await read_views(user, 1, 0, " AND p.id = ?4", post);
+    auto rows = co_await read_views(user, 1, 0,
+                                    " AND p.id = " + this->parameter(4), post);
     if (rows.empty())
         co_return std::nullopt;
     co_return std::move(rows.front());
@@ -32,7 +34,9 @@ SocialPostDao::read_views(std::int64_t user, std::int64_t limit,
         "(SELECT COUNT(*) FROM social_likes l WHERE l.post_id = p.id AND "
         "l.deleted_at IS NULL), "
         "EXISTS(SELECT 1 FROM social_likes l WHERE l.post_id = p.id AND "
-        "l.user_id = ?1 AND l.deleted_at IS NULL), "
+        "l.user_id = " +
+        this->parameter(1) +
+        " AND l.deleted_at IS NULL), "
         "latest.id, COALESCE(reply_author.username, 'Deleted user'), "
         "latest.text, latest.created_at "
         "FROM social_posts p LEFT JOIN users u ON u.id = p.author_id AND "
@@ -44,7 +48,8 @@ SocialPostDao::read_views(std::int64_t user, std::int64_t limit,
         "LEFT JOIN users reply_author ON reply_author.id = latest.author_id "
         "AND reply_author.deleted_at IS NULL "
         "WHERE p.deleted_at IS NULL" +
-        filter + " ORDER BY p.created_at DESC, p.id DESC LIMIT ?2 OFFSET ?3";
+        filter + " ORDER BY p.created_at DESC, p.id DESC LIMIT " +
+        this->parameter(2) + " OFFSET " + this->parameter(3);
     const auto rows = filter.empty()
                           ? co_await execute_sql(sql, user, limit, offset)
                           : co_await execute_sql(sql, user, limit, offset, key);
@@ -59,28 +64,28 @@ SocialPostDao::read_views(std::int64_t user, std::int64_t limit,
         result.push_back({row[0].as<std::int64_t>(), row[1].as<std::string>(),
                           row[2].as<std::string>(), row[3].as<std::string>(),
                           row[4].as<std::int64_t>(), row[5].as<std::int64_t>(),
-                          row[6].as<int>() != 0, std::move(latest)});
+                          row[6].as<bool>(), std::move(latest)});
     }
     co_return result;
 }
 
 drogon::Task<std::vector<PostMatch>>
-SocialPostDao::search(std::string query) const& {
-    const auto rows = co_await execute_sql(
-        "SELECT p.id, COALESCE(u.username, 'Deleted user'), p.text "
-        "FROM social_posts p LEFT JOIN users u ON u.id = p.author_id AND "
-        "u.deleted_at IS NULL "
-        "WHERE p.deleted_at IS NULL AND instr(lower(p.text), lower(?1)) > 0 "
-        "ORDER BY CASE WHEN lower(p.text) = lower(?1) THEN 0 "
-        "WHEN instr(lower(p.text), lower(?1)) = 1 THEN 1 ELSE 2 END, "
-        "p.created_at DESC, p.id DESC LIMIT 5",
-        std::move(query));
-    std::vector<PostMatch> result;
-    for (const auto& row : rows) {
-        result.push_back({row[0].as<std::int64_t>(), row[1].as<std::string>(),
-                          row[2].as<std::string>()});
-    }
-    co_return result;
+SocialPostDao::search(std::string query, const UserDao& users) const& {
+    auto rows = co_await this->find()
+                    .search_text<&SocialPost::text>(std::move(query))
+                    .order_by<&SocialPost::created_at>(SortDirection::desc)
+                    .order_by<&SocialPost::id>(SortDirection::desc)
+                    .with_foreign<&SocialPost::author_id>(users)
+                    .limit(5)
+                    .collect();
+    co_return std::move(rows)
+        .map([](SocialPost&& row) {
+            const auto& author = row.author_id.record();
+            return PostMatch{row.id.value(),
+                             author ? author->username.value : "Deleted user",
+                             std::move(row.text)};
+        })
+        .items;
 }
 
 namespace {

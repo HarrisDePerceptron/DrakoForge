@@ -1,11 +1,16 @@
-#include "app/server/dto/upload_dtos.h"
-#include "app/server/routes.h"
+#include "route.h"
+
+#include "app/routes/dto/upload_dtos.h"
 #include "framework/auth/auth.h"
 #include "framework/http/json_response.h"
-#include "framework/http/server_runtime.h"
 #include "framework/storage/uploads.h"
 
 #include <drogon/drogon.h>
+
+#include <expected>
+#include <functional>
+#include <string>
+#include <utility>
 
 namespace APP_NAMESPACE {
 

@@ -13,7 +13,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
-#include <fstream>
 #include <future>
 #include <memory>
 #include <stdexcept>
@@ -78,33 +77,33 @@ class TestApp {
 
     void start() {
         const auto port = loopback_port();
-        auto config = std::ofstream(root_.path() / "config.json");
-        config << R"({"server":{"bind_address":"127.0.0.1","port":)" << port
-               << R"(,"log_level":"warn"}})";
-        config.close();
-        if (!config)
-            throw std::runtime_error("Could not write the E2E app config");
-
-        // This executable owns its configuration and temporary filesystem.
-        for (const auto* name :
-             {"APP_SERVER", "APP_TEST_USER", "APP_TEST_PASSWORD"}) {
-            if (unsetenv(name) != 0)
-                throw std::runtime_error(
-                    "Could not clear E2E environment overrides");
+        ServerConfig server;
+        server.port = port;
+        server.log_level = "warn";
+        if (const auto* connection = std::getenv("TEST_POSTGRES_CONNECTION");
+            connection && *connection) {
+            server.database.backend = "postgres";
+            server.database.postgres.connection_string = connection;
+            if (forge().migrate(root_.path(), server, MigrationMode::apply) !=
+                0)
+                throw std::runtime_error("Could not prepare the E2E database");
         }
+        database_ = resolve_server_config(root_.path(), server).database;
         if (setenv("APP_JWT_SECRET", std::string(64, '1').c_str(), 1) != 0)
             throw std::runtime_error("Could not set the E2E signing key");
 
         std::promise<int> stopped;
         auto result = stopped.get_future();
-        thread_ = std::thread([this, stopped = std::move(stopped)]() mutable {
+        thread_ = std::thread([this, server = std::move(server),
+                               stopped = std::move(stopped)]() mutable {
             try {
                 drogon::app().registerBeginningAdvice([this] {
                     loop_started_.store(true);
                     if (stopping_.load())
                         this->queue_shutdown();
                 });
-                stopped.set_value(APP_NAMESPACE::serve(root_.path()));
+                stopped.set_value(APP_NAMESPACE::forge().run_server(
+                    root_.path(), server, Config{}));
             } catch (...) {
                 stopped.set_exception(std::current_exception());
             }
@@ -136,10 +135,11 @@ class TestApp {
 
     drogon::HttpClient& client() const { return *client_; }
 
-    fs::path database_path() const {
-        const ServerConfig defaults;
-        return root_.path() / defaults.state_directory /
-               defaults.database_filename;
+    drogon::Task<DatabaseBackendPtr> database() const {
+        if (!database_.postgres_connection.empty())
+            co_return co_await open_postgres_database(
+                database_.postgres_connection);
+        co_return co_await open_sqlite_database(database_.sqlite_path);
     }
 
   private:
@@ -149,6 +149,7 @@ class TestApp {
     }
 
     TemporaryRoot root_;
+    DatabaseTarget database_;
     std::atomic<bool> stopping_{false};
     std::atomic<bool> loop_started_{false};
     std::atomic_flag shutdown_queued_;
@@ -252,7 +253,7 @@ E2eFixtureAccount e2e_seed_account(std::string username) {
     const auto create = [&]() -> drogon::Task<UserRecord::Id> {
         auto& app = running_app();
         co_await drogon::switchThreadCoro(app.client().getLoop());
-        auto database = co_await open_sqlite_database(app.database_path());
+        auto database = co_await app.database();
         auto users = co_await UserDao::init(database);
         Workers workers(1, 1);
         auto hasher = test_password_hasher(workers);
@@ -268,7 +269,7 @@ void e2e_set_roles(UserRecord::Id id, std::vector<Role> roles) {
     const auto update = [&]() -> drogon::Task<bool> {
         auto& app = running_app();
         co_await drogon::switchThreadCoro(app.client().getLoop());
-        auto database = co_await open_sqlite_database(app.database_path());
+        auto database = co_await app.database();
         auto users = co_await UserDao::init(database);
         co_return co_await users.set_roles(id, std::move(roles));
     };

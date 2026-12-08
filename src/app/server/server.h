@@ -1,29 +1,34 @@
 #pragma once
 
 #include "app/config.h"
-#include "framework/db/database_backend.h"
-#include "framework/http/server.h"
-#include "framework/http/server_runtime.h"
-#include "framework/support/base_config.h"
-#include "routes.h"
-#include "services.h"
+#include "app_dependencies.h"
+#include "app/services/services.h"
+#include "framework/http/drakoforge_app.h"
+#include "framework/support/log.h"
+#include "routes/route.h"
 
-#include <drogon/HttpAppFramework.h>
-
-#include <filesystem>
+#include <utility>
 
 namespace APP_NAMESPACE {
 
-inline int serve(const std::filesystem::path& root) {
-    const auto config = load_config<Config>(root);
-    return run_http_server(drogon::app(), root, config.server,
-                           [&config](ServerRuntime& runtime) -> drogon::Task<> {
-                               auto database = co_await open_sqlite_database(
-                                   runtime.config().database_path);
-                               auto services = co_await initialize_services(
-                                   database, config, runtime);
-                               register_app_routes(runtime, services);
-                           });
+inline drogon::Task<AppDependencies>
+setup_server(Daos daos, const Config& config, const ServerRuntime& runtime) {
+    runtime.log().write(LogLevel::info, "Running setup");
+    auto services =
+        co_await initialize_services(std::move(daos), config, runtime);
+    co_return AppDependencies{
+        .users = {services, &services->users},
+        .social = {services, &services->social},
+        .todo_lists = services->todo_lists,
+        .todo_items = services->todo_items,
+        .public_url_prefix = {runtime.config().public_url_prefix},
+    };
 }
 
-} // namespace APP_NAMESPACE
+inline auto forge() {
+    return DrakoForgeApp<Config>{}
+        .setup(setup_server)
+        .route(register_app_routes);
+}
+
+}

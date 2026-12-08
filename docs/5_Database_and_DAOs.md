@@ -1,6 +1,6 @@
 # Database & DAOs
 
-A record describes a table. A DAO initializes the schema and exposes coroutine-based queries and writes.
+A record describes a table. The migration runner prepares the schema before DAOs expose coroutine-based queries and writes.
 
 ## Define a record
 
@@ -46,7 +46,7 @@ Projects get generated IDs. Tasks use an assigned `task_key`. The composite
 constraint lets each project have its own task number `1` and prevents two
 tasks in the same project from sharing a number.
 
-For custom queries, derive from `BaseDao<Record, YourDao>` and privately inherit the base constructor with `using BaseDao::BaseDao`. The inherited `init()` awaits schema setup and returns the concrete DAO.
+For custom queries, derive from `BaseDao<Record, YourDao>` and privately inherit the base constructor with `using BaseDao::BaseDao`. The inherited `init()` binds the concrete DAO to a prepared database.
 
 ## Field definition reference
 
@@ -75,18 +75,139 @@ The DAO manages `deleted_at` for soft deletion and maintains `created_at` and
 
 ## Initialize and query
 
-Open the database once during startup and pass it to each DAO. Initialize referenced tables before tables with foreign keys.
+Register managed DAOs in startup code with `framework/db/database_setup.h`, placing referenced tables before tables with foreign keys. The framework opens the configured database and prepares the schema before DAO initialization.
 
 ```cpp
-auto projects = co_await ProjectDao::init(database);
-auto tasks = co_await TaskDao::init(database);
-auto result = co_await projects.find()
+const auto schema = managed_schema<ProjectDao, TaskDao>();
+auto result = co_await prepare_managed_database(
+    {database_path, postgres_connection}, schema, MigrationMode::apply);
+auto projects = co_await ProjectDao::init(*result.database);
+auto tasks = co_await TaskDao::init(*result.database);
+auto page = co_await projects.find()
     .where<&Project::name>("Website")
     .page(PageQuery::numbered(1, 20))
     .collect();
 ```
 
 `find()` returns a builder. Finish it with `.collect()` to retrieve a `PagedResult<T>`. `find_by_id(id).collect()` returns an optional record. List queries omit soft-deleted records by default.
+
+## Evolve a schema
+
+In a development checkout, add a plain optional field to a record and start
+the app. The framework generates SQL for the configured database only.
+SQLite compares the records against SQL history replayed on an in-memory
+database. PostgreSQL compares them against the configured database's accepted
+schema after checking that its existing migrations are current.
+Commit the record change and its generated SQL file together. Startup only
+applies plain nullable additions automatically. For a simple required field
+with a declared constant default, startup generates complete SQL for review.
+For example, this declaration provides a value for both existing rows and
+future inserts that omit the field.
+
+```cpp
+Default<std::string, SqlText{""}> new_field_added;
+```
+
+For a required field without a default, startup generates a draft with a
+backfill task. Fill in a value for existing rows in the generated file. The
+PostgreSQL draft adds the column before the backfill and enforces
+`NOT NULL` afterward. The SQLite rebuild copies the old rows and fills the
+new column in the same operation.
+
+The generator groups changes found on startup into one migration. A draft
+may contain SQL for changes the framework can infer alongside comments for
+changes that require a decision. Remove the `-- drakoforge:draft` lines after
+completing those steps and keep `-- drakoforge:review` at the top. An unfinished
+draft blocks the whole batch, including when using `migrate --yes`.
+
+Keep forward migrations in `src/app/migrations/`. Use a sortable 14-digit
+sequence followed by a description. Generated files use `.sqlite.sql` or
+`.postgres.sql`. A manually written `.sql` file can serve both databases when
+the SQL is portable. You can also pair dialect-specific files with the same
+stem. A database requires a matching file for every migration in its history.
+Keep the original variants of any already-applied migration to preserve its
+checksum. For example:
+
+```sql
+-- 00000000000002_rename_post_summary.sql
+ALTER TABLE "social_posts" RENAME COLUMN "summary" TO "excerpt";
+```
+
+Complete the generated drafts with explicit SQL for renames, new tables,
+constraints, backfills, and removals. Add or replace a declared `Indexed` index
+in the SQL migration.
+On SQLite, use the DAO index name `idx_<table-name-length>_<table>_<column>`.
+Ordinary multi-column unique indexes on managed tables must match a
+`CompositeUnique` declaration, including indexes with custom names. Drop
+the previous index in the migration when removing or replacing its declaration.
+End statements with semicolons and let the runner control the transaction. A SQLite rebuild can use the `.sqlite.rebuild.sql` suffix on
+its SQLite variant. The script must preserve dependent objects and generated
+ID state. The runner verifies foreign keys and rejects rebuild batches that
+would disable cascading foreign-key actions.
+
+Run the commands from the app root using the normal database configuration.
+
+```sh
+xmake run app_server migrate status
+xmake run app_server migrate
+```
+
+The status command shows pending files. If the batch includes reviewed SQL,
+the migration command asks for confirmation once. Use `migrate --yes` in an
+approved noninteractive deployment. Work with a migration role that has
+schema write privileges. The serving role needs read access to the schema
+and migration history tables in addition to its normal application access.
+
+The deployed app uses the SQL files embedded at build time. PostgreSQL startup
+validates the schema by default. Set `server.database.migrate_on_startup` to `false` for shared
+SQLite databases.
+
+The framework's `drakoforge.embed_migrations` Xmake rule compiles the embedded
+files into the app target. A separate Xmake project that already links the
+framework can include the installed
+`share/drakoforge/xmake/sql_migrations.lua` from its framework installation
+and enable the rule on the app target.
+
+```lua
+includes("vendor/drakoforge/share/drakoforge/xmake/sql_migrations.lua")
+
+target("my_app")
+    -- Normal app sources and framework dependency go here.
+    add_rules("drakoforge.embed_migrations", {directory = "src/app/migrations"})
+```
+
+The build generates the migration provider that `DrakoForgeApp` uses by
+default. Declare service DAOs in a flat aggregate passed by value to the
+named initializer in `.setup(...)`, with parent DAOs first. Individual
+by-value DAO parameters also declare tables. Use `.daos(...)` for extra
+tables managed only by migrations. To export a CMake project, use the rule’s
+export task.
+
+```sh
+xmake export_cmake build/cmake-export
+cmake -S build/cmake-export -B build/cmake-build -G Ninja
+cmake --build build/cmake-build --target app_server
+```
+
+The exported build uses Xmake to run the generator. Edit the migration sources
+and rebuild with CMake to refresh the embedded list. Re-export the demo app
+after editing its CSP views or embedded documentation.
+
+When a development checkout has no migration files and its database is
+empty, startup with migrations enabled generates a baseline and fingerprint
+for the configured database from the current records. Commit both files.
+An existing database with no migration files requires its original baseline
+to be restored before startup can proceed.
+
+An existing SQLite database that already contains every routine change can
+record its migration history with `xmake run app_server migrate adopt`.
+The command replays the SQL history in memory and checks the existing schema
+before recording any migration IDs. It leaves application data untouched.
+PostgreSQL baselines generated without a PostgreSQL connection carry record
+fingerprints. Use the baseline release for first-time adoption of an
+existing PostgreSQL database. Applied migration files are immutable. Append a
+forward migration for further changes. For rolling deployments, add a
+replacement first and remove the old field after every older instance stops.
 
 ## Writes and transactions
 
@@ -112,7 +233,8 @@ transaction or `execute_sql(sql, args...)` for a standalone query.
 
 | Operation | Behavior |
 | --- | --- |
-| `init(database)` | Creates or validates the table and applies supported additive schema upgrades. |
+| `init(prepared_database)` | Binds a DAO to its registered schema without running DDL. |
+| `init(database)` | Standalone single-table setup for callers outside the managed startup workflow. |
 | `create(record)` | Inserts a row and returns its primary key. Leave generated IDs empty on insert. |
 | `find().collect()` | Returns `PagedResult<Record>` with `.items`, `.query`, and `.has_more`. Defaults to 100 rows at offset 0. Returns the key and required fields, sorted by newest update when timestamps are enabled and by primary key otherwise. Use `.select<...>()` or `.select_all()` for nullable fields, and `.order_by<Member>(SortDirection::desc)` for descending order. |
 | `find_by_id(id).collect()` | Returns an optional full record. Chain `.with_foreign<Member>(target_dao)` to load selected related records. |
@@ -131,6 +253,12 @@ transaction or `execute_sql(sql, args...)` for a standalone query.
 `.where_contains`. For example, use `.where_in<&Project::id>({1, 2})` for
 membership. Separate filters combine with `AND`. Contains matches literal,
 case-sensitive text. Pass a reusable or negated predicate to `.where(predicate)`.
+
+On `find()`, add `.search_text<Member>(term)` once to match a literal,
+case-insensitive substring in a text field. Results rank exact matches first,
+then prefixes, then other substrings. Existing ordering breaks ties within
+each rank. Use `.order_by_case_insensitive<Member>()` to sort by a text field
+using the database's lowercase conversion.
 
 ## Declare a unique pair
 

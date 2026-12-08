@@ -1,11 +1,16 @@
-#include "app/server/dto/account_dtos.h"
-#include "app/server/routes.h"
-#include "app/server/services.h"
+#include "route.h"
+
+#include "app/routes/dto/account_dtos.h"
+#include "app/services/user_service.h"
 #include "framework/auth/auth.h"
 #include "framework/http/json_response.h"
-#include "framework/http/server_runtime.h"
 
 #include <drogon/drogon.h>
+
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace APP_NAMESPACE {
 
@@ -39,7 +44,7 @@ Credentials read_credentials(const HttpRequestPtr& request,
     return credentials;
 }
 
-Task<HttpResponsePtr> signup(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> signup(std::shared_ptr<const UserService> users,
                              HttpRequestPtr request) {
     auto credentials = read_credentials(request, 8192);
     const auto& name = credentials.username;
@@ -52,18 +57,18 @@ Task<HttpResponsePtr> signup(std::shared_ptr<Services> services,
             "username, and at least 8 bytes for the password.");
     }
     Identity identity{name};
-    if (!co_await services->users.signup(std::move(credentials))) {
+    if (!co_await users->signup(std::move(credentials))) {
         co_return api_error(*request, k409Conflict, "CONFLICT",
                             "That username is already taken.");
     }
     co_return api_ok(*request, std::move(identity), k201Created);
 }
 
-Task<HttpResponsePtr> login(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> login(std::shared_ptr<const UserService> users,
                             const Tokens& tokens, HttpRequestPtr request) {
     const auto credentials = read_credentials(request, 4096);
-    const auto roles = co_await services->users.authenticate(
-        credentials.username, credentials.password);
+    const auto roles = co_await users->authenticate(credentials.username,
+                                                    credentials.password);
     if (!roles) {
         co_return api_error(*request, k401Unauthorized, "UNAUTHORIZED",
                             "Invalid username or password.");
@@ -98,11 +103,12 @@ Task<HttpResponsePtr> current_user(HttpRequestPtr request) {
 }
 
 void register_auth_routes(ServerRuntime& runtime,
-                          const std::shared_ptr<Services>& services) {
+                          std::shared_ptr<const UserService> users,
+                          const Tokens& tokens) {
     auto routes = runtime.routes<"/api">();
-    auto accounts = routes.with(services)
+    auto accounts = routes.with(users)
                         .post<"/signup">(signup)
-                        .with(std::cref(runtime.tokens()))
+                        .with(std::cref(tokens))
                         .post<"/login">(login);
     routes.post<"/logout">(logout)
         .get<"/me">(Auth(), current_user)

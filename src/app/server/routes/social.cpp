@@ -1,15 +1,21 @@
-#include "app/server/dto/social_dtos.h"
-#include "app/server/routes.h"
+#include "route.h"
+
+#include "app/routes/dto/social_dtos.h"
+#include "app/services/social_service.h"
+#include "app/services/user_service.h"
 #include "framework/auth/auth.h"
 #include "framework/http/json_response.h"
 #include "framework/http/pagination.h"
-#include "framework/http/server_runtime.h"
 #include "framework/support/validation.h"
-#include "app/server/services.h"
 
 #include <drogon/drogon.h>
 
 #include <charconv>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace APP_NAMESPACE {
 
@@ -81,12 +87,12 @@ HttpResponsePtr render_page(const std::string& view,
     return no_store(HttpResponse::newHttpViewResponse(view, data));
 }
 
-Task<HttpResponsePtr> feed_page(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> feed_page(std::shared_ptr<const UserService> users,
                                 const Tokens& tokens,
                                 const std::string& public_url_prefix,
                                 HttpRequestPtr request) {
     const auto token = tokens.verify(request->getCookie(session_cookie_name));
-    if (!token || !co_await services->users.find_id(token->subject)) {
+    if (!token || !co_await users->find_id(token->subject)) {
         co_return no_store(
             HttpResponse::newRedirectionResponse("/social/login"));
     }
@@ -102,69 +108,71 @@ Task<HttpResponsePtr> login_page(const std::string& public_url_prefix,
     co_return render_page("AppViews::social_login", public_url_prefix);
 }
 
-Task<HttpResponsePtr> search(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> search(std::shared_ptr<const UserService> users,
+                             std::shared_ptr<const SocialService> social,
                              HttpRequestPtr request) {
-    const auto viewer =
-        co_await services->users.find_id(get_current_username(*request));
+    const auto viewer = co_await users->find_id(get_current_username(*request));
     if (!viewer)
         co_return unauthorized(*request);
-    auto matches = co_await services->social.search(
-        normalize_text(request->getParameter("q"), 128, true), services->users);
+    auto matches = co_await social->search(
+        normalize_text(request->getParameter("q"), 128, true), *users);
     co_return no_store(api_ok(*request, std::move(matches)));
 }
 
-Task<HttpResponsePtr> view_post(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> view_post(std::shared_ptr<const UserService> users,
+                                std::shared_ptr<const SocialService> social,
                                 HttpRequestPtr request, std::string id) {
-    const auto viewer =
-        co_await services->users.find_id(get_current_username(*request));
+    const auto viewer = co_await users->find_id(get_current_username(*request));
     if (!viewer)
         co_return unauthorized(*request);
-    auto post = co_await services->social.view(*viewer, positive_integer(id));
+    auto post = co_await social->view(*viewer, positive_integer(id));
     if (!post)
         co_return missing_post(*request);
     co_return no_store(api_ok(*request, std::move(*post)));
 }
 
-Task<HttpResponsePtr> list_user_posts(std::shared_ptr<Services> services,
-                                      HttpRequestPtr request, std::string id) {
-    const auto viewer =
-        co_await services->users.find_id(get_current_username(*request));
+Task<HttpResponsePtr>
+list_user_posts(std::shared_ptr<const UserService> users,
+                std::shared_ptr<const SocialService> social,
+                HttpRequestPtr request, std::string id) {
+    const auto viewer = co_await users->find_id(get_current_username(*request));
     if (!viewer)
         co_return unauthorized(*request);
     const auto page = read_page(*request);
-    auto profile = co_await services->social.user_posts(
-        *viewer, positive_integer(id), page, services->users);
+    auto profile = co_await social->user_posts(*viewer, positive_integer(id),
+                                               page, *users);
     if (!profile)
         co_return api_error(*request, k404NotFound, "NOT_FOUND",
                             "That person could not be found.");
     co_return no_store_on_success(api_ok(*request, std::move(*profile)));
 }
 
-Task<HttpResponsePtr> list_posts(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> list_posts(std::shared_ptr<const UserService> users,
+                                 std::shared_ptr<const SocialService> social,
                                  HttpRequestPtr request) {
-    const auto user =
-        co_await services->users.find_id(get_current_username(*request));
+    const auto user = co_await users->find_id(get_current_username(*request));
     if (!user)
         co_return unauthorized(*request);
-    auto posts = co_await services->social.feed(*user, read_page(*request));
+    auto posts = co_await social->feed(*user, read_page(*request));
     co_return no_store_on_success(api_ok(*request, std::move(posts)));
 }
 
-Task<HttpResponsePtr> create_post(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> create_post(std::shared_ptr<const UserService> users,
+                                  std::shared_ptr<const SocialService> social,
                                   HttpRequestPtr request) {
     const auto username = get_current_username(*request);
-    const auto user = co_await services->users.find_id(username);
+    const auto user = co_await users->find_id(username);
     if (!user)
         co_return unauthorized(*request);
-    auto post = co_await services->social.post(*user, username,
-                                               read_text(*request, 280));
+    auto post =
+        co_await social->post(*user, username, read_text(*request, 280));
     co_return no_store(api_ok(*request, std::move(post), k201Created));
 }
 
-Task<HttpResponsePtr> list_comments(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> list_comments(std::shared_ptr<const UserService> users,
+                                    std::shared_ptr<const SocialService> social,
                                     HttpRequestPtr request, std::string id) {
-    const auto user =
-        co_await services->users.find_id(get_current_username(*request));
+    const auto user = co_await users->find_id(get_current_username(*request));
     if (!user)
         co_return unauthorized(*request);
     const auto post = positive_integer(id);
@@ -178,84 +186,86 @@ Task<HttpResponsePtr> list_comments(std::shared_ptr<Services> services,
             throw RequestValidationError(
                 "Send before_time and before_id together without page.");
         }
-        comments = co_await services->social.older_comments(
-            post, CommentCursor{time, positive_integer(before_id)},
-            services->users);
+        comments = co_await social->older_comments(
+            post, CommentCursor{time, positive_integer(before_id)}, *users);
     } else {
-        comments = co_await services->social.thread(post, read_page(*request),
-                                                    services->users);
+        comments = co_await social->thread(post, read_page(*request), *users);
     }
     if (!comments)
         co_return missing_post(*request);
     co_return no_store_on_success(api_ok(*request, std::move(*comments)));
 }
 
-Task<HttpResponsePtr> create_comment(std::shared_ptr<Services> services,
-                                     HttpRequestPtr request, std::string id) {
+Task<HttpResponsePtr>
+create_comment(std::shared_ptr<const UserService> users,
+               std::shared_ptr<const SocialService> social,
+               HttpRequestPtr request, std::string id) {
     const auto username = get_current_username(*request);
-    const auto user = co_await services->users.find_id(username);
+    const auto user = co_await users->find_id(username);
     if (!user)
         co_return unauthorized(*request);
     const auto post = positive_integer(id);
-    auto comment = co_await services->social.comment(post, *user, username,
-                                                     read_text(*request, 500));
+    auto comment = co_await social->comment(post, *user, username,
+                                            read_text(*request, 500));
     if (!comment)
         co_return missing_post(*request);
     co_return no_store(api_ok(*request, std::move(*comment), k201Created));
 }
 
-Task<HttpResponsePtr> set_like(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> set_like(std::shared_ptr<const UserService> users,
+                               std::shared_ptr<const SocialService> social,
                                HttpRequestPtr request, std::string id,
                                bool liked) {
-    const auto user =
-        co_await services->users.find_id(get_current_username(*request));
+    const auto user = co_await users->find_id(get_current_username(*request));
     if (!user)
         co_return unauthorized(*request);
-    auto like =
-        co_await services->social.like(positive_integer(id), *user, liked);
+    auto like = co_await social->like(positive_integer(id), *user, liked);
     if (!like)
         co_return missing_post(*request);
     co_return no_store(api_ok(*request, *like));
 }
 
-Task<HttpResponsePtr> like_post(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> like_post(std::shared_ptr<const UserService> users,
+                                std::shared_ptr<const SocialService> social,
                                 HttpRequestPtr request, std::string id) {
-    return set_like(std::move(services), std::move(request), std::move(id),
-                    true);
+    return set_like(std::move(users), std::move(social), std::move(request),
+                    std::move(id), true);
 }
 
-Task<HttpResponsePtr> unlike_post(std::shared_ptr<Services> services,
+Task<HttpResponsePtr> unlike_post(std::shared_ptr<const UserService> users,
+                                  std::shared_ptr<const SocialService> social,
                                   HttpRequestPtr request, std::string id) {
-    return set_like(std::move(services), std::move(request), std::move(id),
-                    false);
+    return set_like(std::move(users), std::move(social), std::move(request),
+                    std::move(id), false);
 }
 
 }
 
 void register_social_routes(ServerRuntime& runtime,
-                            const std::shared_ptr<Services>& services) {
-    const auto& asset_prefix = runtime.config().public_url_prefix;
-
+                            std::shared_ptr<const UserService> users,
+                            std::shared_ptr<const SocialService> social,
+                            const Tokens& tokens,
+                            const PublicUrlPrefix& asset_prefix) {
     runtime.routes()
-        .with(services, std::cref(runtime.tokens()), asset_prefix)
+        .with(users, std::cref(tokens), asset_prefix.value)
         .get<"/">(feed_page)
         .build();
 
     runtime.routes().get<"/social">(redirect_to_feed).build();
 
     runtime.routes()
-        .with(asset_prefix)
+        .with(asset_prefix.value)
         .get<"/social/login">(login_page)
         .build();
 
     runtime.routes<"/api">()
-        .with(services)
+        .with(users, social)
         .get<"/search">(Auth(), search)
         .get<"/users/{1}/posts">(Auth(), list_user_posts)
         .build();
 
     runtime.routes<"/api/posts">()
-        .with(services)
+        .with(users, social)
         .get<"">(Auth(), list_posts)
         .post<"">(Auth(), create_post)
         .get<"/{1}">(Auth(), view_post)

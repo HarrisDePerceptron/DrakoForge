@@ -1,6 +1,7 @@
 #include "support/http_fixture.h"
 #include "app/dao/records/user_records.h"
 #include "framework/auth/auth.h"
+#include "framework/http/json_response.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -154,4 +155,25 @@ TEST_CASE("Role-gated routes accept session cookies and prioritize bearer "
     check_reply(
         FixtureClient("", "bad-token", admin_token).get("/fixture/auth/admin"),
         401);
+}
+
+TEST_CASE("API exception handling preserves field validation and hides "
+          "internal failures",
+          "[http]") {
+    const auto request = drogon::HttpRequest::newHttpRequest();
+    const auto response = api_exception(
+        *request, RequestValidationError("The given data was invalid.",
+                                         {{"email", {"Invalid email."}}}));
+    CHECK(response->statusCode() == drogon::k400BadRequest);
+    CHECK(response->getContentType() == drogon::CT_APPLICATION_JSON);
+    CHECK(response->body().find(R"("email":["Invalid email."])") !=
+          std::string_view::npos);
+    CHECK(response->body().find("VALIDATION_FAILED") != std::string_view::npos);
+
+    const auto failure =
+        api_exception(*request, std::runtime_error("private failure"));
+    CHECK(failure->statusCode() == drogon::k500InternalServerError);
+    CHECK(failure->body().find("private failure") == std::string_view::npos);
+    CHECK(failure->getHeader("X-Request-ID") ==
+          response->getHeader("X-Request-ID"));
 }

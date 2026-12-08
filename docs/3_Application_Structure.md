@@ -8,8 +8,9 @@ The application defines records, business rules, and HTTP endpoints. The framewo
 | --- | --- |
 | `src/main.cpp` | Calls the application entry point. |
 | `src/app/server/` | Configures startup, wires services, and registers routes. |
-| `src/app/server/routes/` | Validates HTTP requests and calls services. |
-| `src/app/services/` | Implements business rules and coordinates DAOs. |
+| `src/app/server/routes/` | Defines handlers in separate route modules and wires them together in `route.h`. |
+| `src/app/routes/dto/` | Defines HTTP request and response payloads. |
+| `src/app/services/` | Implements business rules, coordinates DAOs, and wires services in `services.h`. |
 | `src/app/dao/` | Defines persisted records and database queries. |
 | `src/framework/` | Provides reusable database, CRUD, HTTP, and support code. |
 | `views/` and `public/` | Hold server-rendered templates and browser assets. |
@@ -17,9 +18,21 @@ The application defines records, business rules, and HTTP endpoints. The framewo
 
 ## Startup
 
-`src/main.cpp` calls `serve()` in `src/app/server/server.h`. It loads the configuration and passes one async setup callback to `run_http_server()`.
+`src/main.cpp` forwards `argc` and `argv` to `forge().run(argc, argv)`.
+The framework handles HTTP startup and the `migrate` commands.
+In `src/app/server/server.h`, `forge()` chains `.setup(setup_server)` and
+`.route(register_app_routes)`. The setup function takes `Daos` by value and
+calls `initialize_services()`. The DAO fields declare the managed schema.
 
-The framework creates the `ServerRuntime`. In the callback, the app opens the database at the resolved path, initializes services, and registers routes. Drogon then starts serving requests.
+For HTTP startup, the framework creates the `ServerRuntime`, prepares the
+configured database, and awaits the app's service initializer.
+`register_app_routes(ServerRuntime&)` then calls `runtime.route(...)` for each
+module in order. The framework supplies `ServerRuntime&` and `const Tokens&`
+and matches other parameters by exact type against the top-level fields
+returned by setup. A missing or ambiguous match fails startup. Modules
+registered directly with the app builder's `.routes(...)` check dependencies
+at compile time. Bind owning service handles or copy values with `.with(...)`
+when a handler needs a dependency after route registration.
 
 ## Follow a request
 

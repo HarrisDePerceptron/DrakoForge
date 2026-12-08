@@ -2,6 +2,7 @@
 #include "app/services/user_service.h"
 #include "framework/support/workers.h"
 #include "support/password_hasher.h"
+#include "support/database_fixture.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <sodium.h>
@@ -25,7 +26,7 @@ struct SocialFixture {
     SocialService social;
 
     static drogon::Task<SocialFixture> create(Workers& workers) {
-        auto database = co_await open_sqlite_database(":memory:");
+        auto database = co_await test_support::open_fixture_database_async();
         auto users = co_await UserDao::init(database);
         auto posts = co_await SocialPostDao::init(database);
         auto comments = co_await SocialCommentDao::init(database);
@@ -46,7 +47,7 @@ TEST_CASE("Signup stores a usable password and rejects a duplicate username",
           "[social]") {
     REQUIRE(sodium_init() >= 0);
     on_database_loop([]() -> drogon::Task<> {
-        auto database = co_await open_sqlite_database(":memory:");
+        auto database = co_await test_support::open_fixture_database_async();
         Workers workers;
         UserService users(co_await UserDao::init(database),
                           test_password_hasher(workers));
@@ -113,7 +114,7 @@ TEST_CASE(
     "The feed hides deleted content and a new like restores a deleted like",
     "[social]") {
     on_database_loop([]() -> drogon::Task<> {
-        auto database = co_await open_sqlite_database(":memory:");
+        auto database = co_await test_support::open_fixture_database_async();
         const auto users = co_await UserDao::init(database);
         const auto posts = co_await SocialPostDao::init(database);
         const auto comments = co_await SocialCommentDao::init(database);
@@ -150,7 +151,7 @@ TEST_CASE(
 TEST_CASE("Search ranks literal active post and username matches independently",
           "[social]") {
     on_database_loop([]() -> drogon::Task<> {
-        auto database = co_await open_sqlite_database(":memory:");
+        auto database = co_await test_support::open_fixture_database_async();
         Workers workers;
         UserService users(co_await UserDao::init(database),
                           test_password_hasher(workers));
@@ -169,6 +170,8 @@ TEST_CASE("Search ranks literal active post and username matches independently",
         const auto exact_post = co_await posts.create({{author, "A_%"}});
         const auto prefix_post =
             co_await posts.create({{author, "a_% prefix"}});
+        const auto deleted_author_post =
+            co_await posts.create({{deleted_user, "suffix a_%"}});
         const auto deleted_post = co_await posts.create({{author, "a_%"}});
         REQUIRE(co_await posts.soft_delete_by_id(deleted_post));
         const auto unrelated = co_await posts.create({{author, "unrelated"}});
@@ -177,12 +180,14 @@ TEST_CASE("Search ranks literal active post and username matches independently",
         SocialService social(std::move(posts), std::move(comments),
                              std::move(likes));
         const auto initial = co_await social.search("a_%", users);
-        REQUIRE(initial.posts.size() == 2);
+        REQUIRE(initial.posts.size() == 3);
         REQUIRE(initial.users.size() == 5);
         CHECK(initial.users.front().id == exact_user);
         CHECK(initial.users[1].username == "a_%0");
         CHECK(initial.posts[0].id == exact_post);
         CHECK(initial.posts[1].id == prefix_post);
+        CHECK(initial.posts[2].id == deleted_author_post);
+        CHECK(initial.posts[2].author == "Deleted user");
         CHECK_FALSE(co_await social.view(author, deleted_post));
         CHECK_FALSE(co_await social.user_posts(author, deleted_user,
                                                PageQuery::numbered(1), users));
@@ -207,7 +212,7 @@ TEST_CASE(
     "Feed previews the newest visible reply with ID as a timestamp tie breaker",
     "[social]") {
     on_database_loop([]() -> drogon::Task<> {
-        auto database = co_await open_sqlite_database(":memory:");
+        auto database = co_await test_support::open_fixture_database_async();
         const auto users = co_await UserDao::init(database);
         const auto posts = co_await SocialPostDao::init(database);
         const auto comments = co_await SocialCommentDao::init(database);
@@ -262,11 +267,13 @@ TEST_CASE(
         }
         const auto& dao = fixture.users.dao();
         co_await dao.execute_sql(
-            "UPDATE social_comments SET created_at = ? WHERE post_id = ?",
+            test_support::fixture_sql(
+                "UPDATE social_comments SET created_at = ? WHERE post_id = ?"),
             stamp, post.id);
         co_await dao.execute_sql(
-            "UPDATE social_comments SET deleted_at = ? WHERE id = ?", stamp,
-            ids[9]);
+            test_support::fixture_sql(
+                "UPDATE social_comments SET deleted_at = ? WHERE id = ?"),
+            stamp, ids[9]);
         const auto first = co_await fixture.social.older_comments(
             post.id, {stamp, ids.back()}, fixture.users);
         REQUIRE(first);

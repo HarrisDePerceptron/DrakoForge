@@ -16,7 +16,7 @@ RUN cp public/demo.css /tmp/committed-demo.css \
         || { echo 'Regenerate public/demo.css with npm run build:css and commit it.' >&2; exit 1; }) \
     && rm public/tailwind.css
 
-FROM gcc:15.3.0-trixie@sha256:169ad652c36ea40af75d6a66682f527dbf0ad02982295d0a8c76f2ee803efeae AS toolchain
+FROM gcc:16.2.0-trixie@sha256:b560ecf8f694944afa8137ba7462a73f75bb799880535fcd7e0dfc890ba8b27a AS toolchain
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         autoconf automake clang-format cmake libncurses-dev libreadline-dev \
@@ -40,7 +40,13 @@ RUN curl -fsSL -o /tmp/xmake.tar.gz \
 ENV XMAKE_ROOT=y XMAKE_COLORTERM=nocolor
 WORKDIR /work
 
-FROM toolchain AS development
+FROM toolchain AS database-toolchain
+# The GCC base image ships libpq. Xmake supplies it for PostgreSQL builds.
+ARG ENABLE_POSTGRESQL=n
+RUN apt-get purge -y libpq-dev libpq5 && ! command -v pg_config
+
+FROM database-toolchain AS development
+ENV DRAKOFORGE_DEV_POSTGRESQL=$ENABLE_POSTGRESQL
 ARG DEV_UID=1000
 ARG DEV_GID=1000
 COPY --from=node-tools /usr/local/bin/node /usr/local/bin/node
@@ -57,9 +63,41 @@ ENV HOME=/dev-home XMAKE_ROOT=n
 USER ${DEV_UID}:${DEV_GID}
 ENTRYPOINT ["node", "/usr/local/lib/drakoforge/dev.mjs"]
 
-FROM toolchain AS dependencies
+FROM database-toolchain AS dependency-base
+# Use the same recipe mirror as the Linux dependency lock.
+RUN printf '%s\n' 'http1.1' 'retry = 3' 'retry-all-errors' > /root/.curlrc \
+    && git config --global url.https://gitlab.com/tboox/xmake-repo.git.insteadOf \
+        https://github.com/xmake-io/xmake-repo.git
+
+FROM dependency-base AS dependency-setup
+ARG TARGETARCH
+ARG XMAKE_VERBOSE=0
 COPY xmake.lua xmake-requires.lock ./
-RUN xmake f -y -m release --toolchain=gcc
+COPY src/framework/xmake/ ./src/framework/xmake/
+RUN --mount=type=cache,id=drakoforge-xmake-downloads-${TARGETARCH},target=/root/.xmake/cache/packages,sharing=locked \
+    --mount=type=cache,id=drakoforge-xmake-installed-${GCC_VERSION}-${TARGETARCH}-postgresql-${ENABLE_POSTGRESQL},target=/root/.xmake/packages,sharing=locked \
+    set --; \
+    if [ "$XMAKE_VERBOSE" = 1 ]; then set -- -v; fi; \
+    touch /tmp/xmake-config-start \
+    && (xmake f "$@" -y -m release --toolchain=gcc --postgresql="$ENABLE_POSTGRESQL" || { \
+        result=$?; \
+        find /root/.xmake/cache/packages -type f -path '*/installdir.failed/logs/install.txt' \
+            -newer /tmp/xmake-config-start -exec sh -c ' \
+                for log do \
+                    printf "\nXmake package build log: %s\n" "$log"; \
+                    grep -niEm 20 "^FAILED:|error:|killed|no space left" "$log" || true; \
+                    tail -n 80 "$log"; \
+                done' sh {} +; \
+        exit "$result"; \
+    }) \
+    && mkdir /xmake-installed \
+    && cp -a /root/.xmake/packages/. /xmake-installed/
+
+FROM dependency-base AS dependencies
+# Mount contents are local to the builder. Restore the package paths for subsequent stages.
+COPY --from=dependency-setup /work/ /work/
+COPY --from=dependency-setup /root/.xmake/ /root/.xmake/
+COPY --from=dependency-setup /xmake-installed/ /root/.xmake/packages/
 
 # Export this target to refresh a platform lock without compiling the app.
 FROM scratch AS dependency-lock
@@ -74,20 +112,48 @@ COPY scripts/build_docs.mjs ./scripts/build_docs.mjs
 COPY src ./src
 COPY views ./views
 RUN xmake build -j2 app_server \
-    && install -Dm755 -s build/linux/*/release/app_server /out/app_server \
+    && if [ "$ENABLE_POSTGRESQL" = y ]; then \
+        xmake install -o /out --bindir=. --headers=n app_server \
+        && strip /out/app_server; \
+    else \
+        install -Dm755 -s build/linux/*/release/app_server /out/app_server; \
+    fi \
     && install -Dm644 "$(g++ -print-file-name=libstdc++.so.6)" /out/lib/libstdc++.so.6 \
     && strip --strip-unneeded /out/lib/libstdc++.so.6
 
-FROM build AS test
+FROM build AS test-build
 COPY tests ./tests
 RUN xmake build -j2 app_tests \
-    && xmake build -j2 app_e2e_tests \
-    && xmake test --output-on-failure
+    && xmake build -j2 app_e2e_tests
+
+FROM test-build AS test-sqlite
+RUN xmake test --output-on-failure
+
+FROM test-sqlite AS postgres-test-runtime
+RUN test "$ENABLE_POSTGRESQL" = y
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM postgres-test-runtime AS test
+RUN pg_ctlcluster 17 main start \
+    && runuser -u postgres -- createuser --createrole root \
+    && runuser -u postgres -- createdb --owner=root drakoforge_test \
+    && runuser -u postgres -- createdb --owner=root drakoforge_e2e_test \
+    && TEST_POSTGRES_CONNECTION='host=/var/run/postgresql dbname=drakoforge_test user=root' \
+       xmake test --output-on-failure app_tests/suite \
+    && TEST_POSTGRES_CONNECTION='host=/var/run/postgresql dbname=drakoforge_e2e_test user=root' \
+       xmake test --output-on-failure app_e2e_tests/suite \
+    && pg_ctlcluster 17 main stop
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+ARG ENABLE_POSTGRESQL=n
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         busybox ca-certificates libbrotli1 libsqlite3-0 libuuid1 zlib1g \
+    && if [ "$ENABLE_POSTGRESQL" = y ]; then \
+        apt-get install -y --no-install-recommends libgssapi-krb5-2 libldap2; \
+    fi \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 10001 -g 10001 /opt/app/.local /opt/app/public/uploads \
     && printf '{"server":{"bind_address":"0.0.0.0"}}\n' > /opt/app/config.json

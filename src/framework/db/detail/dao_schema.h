@@ -15,6 +15,25 @@ auto BaseDao<Record, Derived, options>::init(DatabaseBackendPtr database)
 }
 
 template <typename Record, typename Derived, DaoOptions options>
+auto BaseDao<Record, Derived, options>::init(const PreparedDatabase& database)
+    -> drogon::Task<Dao> {
+    Dao dao(database.backend());
+    const auto& base = static_cast<const BaseDao&>(dao);
+    database.require_table(
+        {base.table_name_, base.schema_, composite_uniqueness()});
+    co_return std::move(dao);
+}
+
+template <typename Record, typename Derived, DaoOptions options>
+auto BaseDao<Record, Derived, options>::schema(
+    const DatabaseBackendPtr& database) -> TableSchema {
+    Dao dao(database);
+    auto& base = static_cast<BaseDao&>(dao);
+    return {std::move(base.table_name_), std::move(base.schema_),
+            composite_uniqueness()};
+}
+
+template <typename Record, typename Derived, DaoOptions options>
 BaseDao<Record, Derived, options>::BaseDao(DatabaseBackendPtr database)
     : database_(std::move(database)), table_name_(Fields::table_name),
       table_(detail::quote_identifier(table_name_)) {

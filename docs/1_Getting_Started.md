@@ -44,19 +44,19 @@ class BookService {
 
 ## Route
 
-In `src/app/server/routes/books.h`, use the book service header and the
+In `src/app/server/routes/books.cpp`, use the book service header and the
 framework's server runtime, pagination, and JSON response helpers. Bind the
 service to the route so the handler can return the requested page as JSON.
 
 ```cpp
-inline drogon::Task<drogon::HttpResponsePtr>
+drogon::Task<drogon::HttpResponsePtr>
 list_books(std::shared_ptr<const BookService> service,
            drogon::HttpRequestPtr request) {
     auto books = co_await service->list(read_page(*request));
     co_return api_ok(*request, std::move(books));
 }
 
-inline void register_book_routes(ServerRuntime& runtime,
+void register_book_routes(ServerRuntime& runtime,
                                  std::shared_ptr<const BookService> service) {
     runtime.routes()
         .with(std::move(service))
@@ -67,47 +67,39 @@ inline void register_book_routes(ServerRuntime& runtime,
 
 ## Startup
 
-In `src/app/server/server.h`, `serve()` loads the app config and calls
-`run_http_server()`. The async setup callback opens SQLite, initializes
-services, and mounts routes before the server accepts requests.
+In `src/app/server/server.h`, `forge()` registers the initializer and route
+modules. Include the book DAO header in `src/app/dao/daos.h` and add
+`BookDao books` to `Daos` after any DAOs whose tables it references. The
+framework uses those fields to build the migration schema and initializes
+each DAO before passing the aggregate to `initialize_services()`.
 
-```cpp
-const auto config = load_config<Config>(root);
-return run_http_server(drogon::app(), root, config.server,
-                       [&config](ServerRuntime& runtime) -> drogon::Task<> {
-                           auto database = co_await open_sqlite_database(
-                               runtime.config().database_path);
-                           auto services = co_await initialize_services(
-                               database, config, runtime);
-                           register_app_routes(runtime, services);
-                       });
-```
-
-In `src/app/server/services.h`, make the book service available from its header
+In `src/app/services/services.h`, make the book service available from its header
 and add this member to the end of `Services`.
 
 ```cpp
 std::shared_ptr<const BookService> books;
 ```
 
-In `src/app/server/services.cpp`, add this before constructing `Services` in
+In `src/app/services/services.h`, add this before constructing `Services` in
 `initialize_services()`. It reuses the open database and seeds one title
 across restarts.
 
 ```cpp
-auto books = co_await BookDao::init(database);
 Book seed{{"The Hobbit"}};
-co_await books.insert_if_absent<&Book::title>(std::move(seed));
+co_await daos.books.insert_if_absent<&Book::title>(std::move(seed));
 ```
 
-Pass `std::make_shared<BookService>(std::move(books))` as the final argument
+Pass `std::make_shared<BookService>(std::move(daos.books))` as the final argument
 to the existing `std::make_shared<Services>()` call.
 
-In `src/app/server/routes.cpp`, use the books route and services headers,
-then add this call to `register_app_routes()`.
+Expose the initialized `books` handle as a `std::shared_ptr<const BookService>`
+field on `AppDependencies` in `setup_server()`. Declare `register_book_routes()`
+in `src/app/server/routes/route.h` and register it by name inside
+`register_app_routes()`. The framework matches the service parameter to the
+setup result by type.
 
 ```cpp
-register_book_routes(runtime, services->books);
+runtime.route(register_book_routes);
 ```
 
 ## Run and call the endpoint
