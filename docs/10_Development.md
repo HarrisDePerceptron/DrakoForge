@@ -143,11 +143,11 @@ docker buildx build --build-arg ENABLE_POSTGRESQL=y --target test \
   --no-cache-filter test --output type=cacheonly .
 ```
 
-Use a disposable PostgreSQL 14 or newer database. Set
+Use a disposable PostgreSQL 17 database to match CI. Set
 `TEST_POSTGRES_CONNECTION` when running `xmake run app_tests` to exercise the
 shared DAO and CRUD cases against PostgreSQL. The test runner creates isolated
 schemas in that database. Set `TEST_POSTGRES_CONNECTION` when running
 `xmake run app_e2e_tests` against a separate empty database or schema. Drop the
 disposable databases after testing. The container test stage runs both
 backends. For the restricted-role regression test, use a disposable
-PostgreSQL test user with `CREATEROLE`. CI tests PostgreSQL 14 and 17.
+PostgreSQL test user with `CREATEROLE`.
