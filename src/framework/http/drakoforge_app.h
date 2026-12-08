@@ -8,14 +8,27 @@
 #include <drogon/HttpAppFramework.h>
 #include <glaze/core/reflect.hpp>
 
+#include <array>
 #include <concepts>
+#include <optional>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace APP_NAMESPACE {
 
 // Supplied by the migration embedding rule for the application target.
 std::span<const MigrationFile> app_migration_files();
+
+template <typename Settings> struct AppConfig {
+    ServerConfig server{};
+    Settings application{};
+
+    void validate() const {
+        server.validate();
+        config_detail::validate(application);
+    }
+};
 
 namespace detail {
 
@@ -53,25 +66,24 @@ constexpr bool accepts_aggregate_fields(std::index_sequence<Index...>) {
 }
 
 template <typename Aggregate, std::size_t Count = 0, bool Matched = false>
-consteval std::size_t dao_field_count() {
+consteval std::size_t aggregate_field_count() {
     // Required fields can make every partial initializer ill-formed.
     if constexpr (accepts_aggregate_fields<Aggregate>(
                       std::make_index_sequence<Count>{})) {
-        static_assert(Count <= 128,
-                      "DAO aggregate exceeds Glaze's field limit");
+        static_assert(Count <= 128, "Aggregate exceeds Glaze's field limit");
         if constexpr (Count <= 128)
-            return dao_field_count<Aggregate, Count + 1, true>();
+            return aggregate_field_count<Aggregate, Count + 1, true>();
     } else if constexpr (Matched) {
         return Count - 1;
     } else {
-        static_assert(Count <= 128, "DAO aggregate must contain DAO values");
+        static_assert(Count <= 128, "Cannot reflect aggregate fields");
         if constexpr (Count <= 128)
-            return dao_field_count<Aggregate, Count + 1>();
+            return aggregate_field_count<Aggregate, Count + 1>();
     }
 }
 
 template <typename Aggregate> struct SetupDaoAggregate {
-    static constexpr auto field_count = dao_field_count<Aggregate>();
+    static constexpr auto field_count = aggregate_field_count<Aggregate>();
     using Fields = decltype(glz::to_tie<Aggregate&, field_count>(
         std::declval<Aggregate&>()));
     using ConstFields = decltype(glz::to_tie<const Aggregate&, field_count>(
@@ -142,6 +154,62 @@ initialize_app_services(drogon::Task<Services> (*initialize)(Args...),
     co_return co_await std::apply(initialize, std::move(arguments));
 }
 
+template <typename Services> auto route_fields(const Services& services) {
+    return glz::to_tie<const Services&, aggregate_field_count<Services>()>(
+        services);
+}
+
+template <typename Arg, typename Fields, std::size_t... Index>
+consteval std::optional<std::size_t>
+route_field_index(std::index_sequence<Index...>) {
+    using Value = std::remove_cvref_t<Arg>;
+    constexpr std::array<bool, sizeof...(Index)> matches{
+        std::same_as<Value, std::remove_cvref_t<decltype(glz::get<Index>(
+                                std::declval<Fields&>()))>>...};
+    constexpr std::array<bool, sizeof...(Index)> compatible{
+        std::is_convertible_v<
+            decltype(glz::get<Index>(std::declval<const Fields&>())), Arg>...};
+    std::optional<std::size_t> match;
+    for (std::size_t index = 0; index < matches.size(); ++index) {
+        if (matches[index]) {
+            if (match || !compatible[index])
+                return std::nullopt;
+            match = index;
+        }
+    }
+    return match;
+}
+
+template <typename Arg, typename Services>
+consteval std::optional<std::size_t> route_field_index() {
+    using Value = std::remove_cvref_t<Arg>;
+    if constexpr (std::is_aggregate_v<Services> &&
+                  (std::same_as<Arg, Value> ||
+                   std::same_as<Arg, const Value&>)) {
+        using Fields = decltype(route_fields(std::declval<const Services&>()));
+        return route_field_index<Arg, Fields>(
+            std::make_index_sequence<glz::tuple_size_v<Fields>>{});
+    }
+    return std::nullopt;
+}
+
+template <typename Arg, typename Services>
+concept RouteDependency =
+    std::same_as<Arg, ServerRuntime&> || std::same_as<Arg, const Tokens&> ||
+    route_field_index<Arg, Services>().has_value();
+
+template <typename Arg, typename Services>
+decltype(auto) route_argument(ServerRuntime& runtime,
+                              const Services& services) {
+    if constexpr (std::same_as<Arg, ServerRuntime&>)
+        return (runtime);
+    else if constexpr (std::same_as<Arg, const Tokens&>)
+        return runtime.tokens();
+    else
+        return glz::get<*route_field_index<Arg, Services>()>(
+            route_fields(services));
+}
+
 }
 
 template <typename Config, typename Services = void> class DrakoForgeApp {
@@ -169,6 +237,22 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
         });
     }
 
+    template <typename... Args>
+        requires(detail::RouteDependency<Args, Services> && ...)
+    DrakoForgeApp& routes(void (*module)(Args...)) {
+        return this->routes(
+            [module](ServerRuntime& runtime, const Services& services) {
+                module(detail::route_argument<Args>(runtime, services)...);
+            });
+    }
+
+    // Keep invalid typed modules from falling back to implicit conversions.
+    template <typename... Args>
+        requires(!(detail::RouteDependency<Args, Services> && ...) &&
+                 !std::same_as<void (*)(Args...),
+                               void (*)(ServerRuntime&, const Services&)>)
+    DrakoForgeApp& routes(void (*)(Args...)) = delete;
+
     ManagedSchema schema() const {
         SchemaBuilder builder;
         for (const auto& register_daos : dao_modules_)
@@ -192,14 +276,27 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
 
     int migrate(const std::filesystem::path& root, MigrationMode mode,
                 bool yes = false) const {
-        const auto config = load_config<Config>(root);
-        const auto resolved = resolve_server_config(root, config.server);
+        const auto config = load_config<AppConfig<Config>>(root);
+        return this->migrate(root, config.server, mode, yes);
+    }
+
+    int migrate(const std::filesystem::path& root, const ServerConfig& server,
+                MigrationMode mode, bool yes = false) const {
+        const auto resolved = resolve_server_config(root, server);
         return run_migration_command(resolved.database, this->schema(), mode,
                                      yes);
     }
 
     int run_server(const std::filesystem::path& root) const {
-        return this->run_server(root, load_config<Config>(root));
+        const auto config = load_config<AppConfig<Config>>(root);
+        return this->start_server(root, config.server, config.application);
+    }
+
+    int run_server(const std::filesystem::path& root,
+                   const ServerConfig& server,
+                   const Config& application) const {
+        config_detail::validate(application);
+        return this->start_server(root, server, application);
     }
 
   private:
@@ -208,11 +305,13 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
     DrakoForgeApp(Setup setup, MigrationFiles files)
         : setup_(std::move(setup)), files_(files) {}
 
-    int run_server(const std::filesystem::path& root,
-                   const Config& config) const {
+    int start_server(const std::filesystem::path& root,
+                     const ServerConfig& server,
+                     const Config& application) const {
         return run_http_server(
-            drogon::app(), root, config.server,
-            [this, &root, &config](ServerRuntime& runtime) -> drogon::Task<> {
+            drogon::app(), root, server,
+            [this, &root,
+             &application](ServerRuntime& runtime) -> drogon::Task<> {
                 const auto& resolved = runtime.config();
                 const auto mode = resolved.database_startup_mode;
                 auto schema = this->schema();
@@ -223,7 +322,7 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
                 auto result = co_await prepare_managed_database(
                     resolved.database, schema, mode, std::move(source));
                 const auto services =
-                    co_await setup_(*result.database, config, runtime);
+                    co_await setup_(*result.database, application, runtime);
                 for (const auto& register_routes : route_modules_)
                     register_routes(runtime, services);
             });

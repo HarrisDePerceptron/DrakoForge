@@ -8,7 +8,8 @@ The application defines records, business rules, and HTTP endpoints. The framewo
 | --- | --- |
 | `src/main.cpp` | Calls the application entry point. |
 | `src/app/server/` | Configures startup, wires services, and registers routes. |
-| `src/app/server/routes/` | Defines inline handlers and route registration in `route.h` and holds HTTP payload headers. |
+| `src/app/server/routes/` | Defines handlers in separate route modules and wires them together in `route.h`. |
+| `src/app/routes/dto/` | Defines HTTP request and response payloads. |
 | `src/app/services/` | Implements business rules, coordinates DAOs, and wires services in `services.h`. |
 | `src/app/dao/` | Defines persisted records and database queries. |
 | `src/framework/` | Provides reusable database, CRUD, HTTP, and support code. |
@@ -26,9 +27,14 @@ schema. Route registration uses `.routes(...)` to declare the route modules.
 
 For HTTP startup, the framework creates the `ServerRuntime`, prepares the
 configured database, and awaits the app's service initializer.
-It then calls route modules in registration order. Each module takes the
-runtime and can also take the service container. Applications that manage
-their own startup can call `run_http_server()` directly.
+It then calls route modules in registration order. For a named function
+registered with `.routes(...)`, the framework supplies `ServerRuntime&` and
+`const Tokens&` and matches other parameters by exact type against the
+top-level fields returned by setup. Each requested type must have one match.
+Use distinct types for dependencies that would otherwise share a type. Copy a
+value or bind an owning service handle with `.with(...)` when an HTTP handler
+needs it after registration. Applications that manage their own startup can
+call `run_http_server()` directly.
 
 ## Follow a request
 

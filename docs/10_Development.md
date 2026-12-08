@@ -78,7 +78,8 @@ docker compose up --no-build --wait
 
 Open <http://127.0.0.1:8080>. Run `docker compose logs app` to find the demo
 username and password printed on first startup. The container generates a
-password unless you set both `APP_TEST_USER` and `APP_TEST_PASSWORD`. Set
+password unless you set both `APP_APPLICATION_TEST_USER` and
+`APP_APPLICATION_TEST_PASSWORD`. Set
 `APP_HOST_PORT` to use a different loopback port.
 
 Set `APP_JWT_SECRET` to a stable key generated with `openssl rand -hex 32` to keep

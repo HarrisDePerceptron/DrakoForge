@@ -2,7 +2,7 @@
 #include "http_fixture.h"
 
 #include "app/dao/records/user_records.h"
-#include "app/server/routes/account_dtos.h"
+#include "app/routes/dto/account_dtos.h"
 #include "framework/auth/auth.h"
 #include "framework/crud/crud_router.h"
 #include "framework/http/server_hooks.h"

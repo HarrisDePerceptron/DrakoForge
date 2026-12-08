@@ -1,5 +1,4 @@
-#include "app/config.h"
-#include "framework/support/base_config.h"
+#include "framework/http/drakoforge_app.h"
 #include "support/saved_environment.h"
 #include "support/temporary_directory.h"
 
@@ -32,7 +31,7 @@ TEST_CASE(
     REQUIRE(unsetenv("APP_SERVER") == 0);
 
     std::ofstream(path) << "{}";
-    const auto defaults = read_config<Config>(path).server;
+    const auto defaults = read_config<AppConfig<StandaloneConfig>>(path).server;
     CHECK(defaults.bind_address == "127.0.0.1");
     CHECK(defaults.port == 8080);
     CHECK(defaults.max_connections == 64);
@@ -46,7 +45,8 @@ TEST_CASE(
         << R"({"server":{"bind_address":"127.0.0.2","port":8081,)"
            R"("max_connections":32,"public_url_prefix":"/assets/",)"
            R"("jwt_lifetime_seconds":2400,"worker_threads":8,"worker_queue_capacity":64}})";
-    const auto from_json = read_config<Config>(path).server;
+    const auto from_json =
+        read_config<AppConfig<StandaloneConfig>>(path).server;
     CHECK(from_json.bind_address == "127.0.0.2");
     CHECK(from_json.port == 8081);
     CHECK(from_json.max_connections == 32);
@@ -57,7 +57,8 @@ TEST_CASE(
 
     std::ofstream(env) << "APP_SERVER='{\"port\":8082,\"log_level\":\"warn\","
                           "\"jwt_lifetime_seconds\":3600}'\n";
-    const auto from_env_file = load_config<Config>(temporary.path()).server;
+    const auto from_env_file =
+        load_config<AppConfig<StandaloneConfig>>(temporary.path()).server;
     CHECK(from_env_file.port == 8082);
     CHECK(from_env_file.log_level == "warn");
     CHECK(from_env_file.jwt_lifetime_seconds == 3600);
@@ -70,7 +71,8 @@ TEST_CASE(
             "APP_SERVER",
             R"({"port":8083,"worker_threads":12,"worker_queue_capacity":10})",
             1) == 0);
-    const auto from_process = load_config<Config>(temporary.path()).server;
+    const auto from_process =
+        load_config<AppConfig<StandaloneConfig>>(temporary.path()).server;
     CHECK(from_process.port == 8083);
     CHECK(from_process.log_level == "info");
     CHECK(from_process.jwt_lifetime_seconds == 1800);
@@ -84,7 +86,7 @@ TEST_CASE("Glaze rejects invalid application and server configuration",
     SavedEnvironment server("APP_SERVER");
     REQUIRE(unsetenv("APP_SERVER") == 0);
     const auto path = temporary.path() / "config.json";
-    REQUIRE_THROWS(read_config<Config>(path));
+    REQUIRE_THROWS(read_config<AppConfig<StandaloneConfig>>(path));
 
     for (const auto invalid : {
              "not JSON",
@@ -99,14 +101,15 @@ TEST_CASE("Glaze rejects invalid application and server configuration",
              R"({"server":{"worker_queue_capacity":0}})",
              R"({"server":{"log_level":"invalid"}})",
              R"({"server":{"unexpected":true}})",
+             R"({"application":{"unexpected":true}})",
          }) {
         std::ofstream(path) << invalid;
-        CHECK_THROWS(read_config<Config>(path));
+        CHECK_THROWS(read_config<AppConfig<StandaloneConfig>>(path));
     }
 
     std::ofstream(path) << "{}";
     REQUIRE(setenv("APP_SERVER", R"({"port":"8080x"})", 1) == 0);
-    CHECK_THROWS_WITH(read_config<Config>(path),
+    CHECK_THROWS_WITH(read_config<AppConfig<StandaloneConfig>>(path),
                       "invalid value for APP_SERVER");
 }
 
@@ -130,7 +133,8 @@ TEST_CASE("Nested environment overrides follow source and field precedence",
            "APP_SERVER_PORT=9002\n"
            "APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING='dbname=from-env'\n";
 
-    const auto from_dotenv = load_config<Config>(temporary.path()).server;
+    const auto from_dotenv =
+        load_config<AppConfig<StandaloneConfig>>(temporary.path()).server;
     CHECK(from_dotenv.port == 9002);
     CHECK(from_dotenv.log_level == "info");
     CHECK(from_dotenv.database.backend == "postgres");
@@ -138,13 +142,15 @@ TEST_CASE("Nested environment overrides follow source and field precedence",
     CHECK(std::getenv("APP_SERVER_PORT") == nullptr);
 
     REQUIRE(setenv("APP_SERVER_PORT", "9003", 1) == 0);
-    const auto with_port = load_config<Config>(temporary.path()).server;
+    const auto with_port =
+        load_config<AppConfig<StandaloneConfig>>(temporary.path()).server;
     CHECK(with_port.port == 9003);
     CHECK(with_port.database.postgres.connection_string == "dbname=from-env");
 
     REQUIRE(setenv("APP_SERVER", R"({"port":9004})", 1) == 0);
     REQUIRE(unsetenv("APP_SERVER_PORT") == 0);
-    const auto from_process = load_config<Config>(temporary.path()).server;
+    const auto from_process =
+        load_config<AppConfig<StandaloneConfig>>(temporary.path()).server;
     CHECK(from_process.port == 9004);
     CHECK(from_process.database.backend == "sqlite");
     CHECK(from_process.database.postgres.connection_string.empty());
@@ -152,14 +158,16 @@ TEST_CASE("Nested environment overrides follow source and field precedence",
     REQUIRE(setenv("APP_SERVER_PORT", "9005", 1) == 0);
     REQUIRE(setenv("APP_SERVER_DATABASE_POSTGRES_CONNECTION_STRING",
                    "dbname=from-process", 1) == 0);
-    const auto with_children = load_config<Config>(temporary.path()).server;
+    const auto with_children =
+        load_config<AppConfig<StandaloneConfig>>(temporary.path()).server;
     CHECK(with_children.port == 9005);
     CHECK(with_children.database.postgres.connection_string ==
           "dbname=from-process");
 
     REQUIRE(setenv("APP_SERVER_PORT", "invalid", 1) == 0);
-    CHECK_THROWS_WITH(load_config<Config>(temporary.path()),
-                      "invalid value for APP_SERVER_PORT");
+    CHECK_THROWS_WITH(
+        load_config<AppConfig<StandaloneConfig>>(temporary.path()),
+        "invalid value for APP_SERVER_PORT");
 }
 
 TEST_CASE("SQLite resolves its file under the private state directory",
@@ -237,7 +245,8 @@ TEST_CASE(
     TemporaryDirectory temporary;
     const auto path = temporary.path() / ".env";
     std::ofstream(path)
-        << "# comment\nAPP_TEST_PASSWORD='synthetic-unclosed-value\n";
+        << "# "
+           "comment\nAPP_APPLICATION_TEST_PASSWORD='synthetic-unclosed-value\n";
     CHECK_THROWS_WITH(load_environment(path), "unclosed .env quote on line 2");
 }
 

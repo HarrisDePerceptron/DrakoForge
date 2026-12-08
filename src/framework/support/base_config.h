@@ -146,6 +146,13 @@ inline void export_environment(const std::string& name,
                                  std::to_string(line));
 }
 
+template <typename T> void validate(const T& config) {
+    if constexpr (requires {
+                      { config.validate() } -> std::same_as<void>;
+                  })
+        config.validate();
+}
+
 template <glz::reflectable T>
 T read_config(const std::filesystem::path& path, Dotenv dotenv) {
     const auto json = read_json_file(path);
@@ -157,11 +164,7 @@ T read_config(const std::filesystem::path& path, Dotenv dotenv) {
     apply_environment(config, "APP", dotenv);
     for (const auto& [name, assignment] : dotenv)
         export_environment(name, assignment.value, assignment.line);
-    if constexpr (requires(const T& value) {
-                      { value.validate() } -> std::same_as<void>;
-                  }) {
-        static_cast<const T&>(config).validate();
-    }
+    config_detail::validate(config);
     return config;
 }
 

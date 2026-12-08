@@ -7,7 +7,7 @@ export APP_IMAGE=${APP_IMAGE:-drakoforge:local}
 export APP_HOST_PORT=0
 APP_JWT_SECRET=$(openssl rand -hex 32)
 export APP_JWT_SECRET
-unset APP_TEST_USER APP_TEST_PASSWORD
+unset APP_APPLICATION APP_APPLICATION_TEST_USER APP_APPLICATION_TEST_PASSWORD
 compose=(docker compose --env-file /dev/null -p "cpp-smoke-$RANDOM-$$")
 
 cleanup() {

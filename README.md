@@ -41,19 +41,19 @@ class BookService {
 };
 ```
 
-**Route** · `src/app/server/routes/books.h`
+**Route** · `src/app/server/routes/books.cpp`
 
 The handler awaits the service and returns the result as JSON.
 
 ```cpp
-inline drogon::Task<drogon::HttpResponsePtr>
+drogon::Task<drogon::HttpResponsePtr>
 list_books(std::shared_ptr<const BookService> service,
            drogon::HttpRequestPtr request) {
     auto books = co_await service->list(read_page(*request));
     co_return api_ok(*request, std::move(books));
 }
 
-inline void register_book_routes(ServerRuntime& runtime,
+void register_book_routes(ServerRuntime& runtime,
                                  std::shared_ptr<const BookService> service) {
     runtime.routes()
         .with(std::move(service))

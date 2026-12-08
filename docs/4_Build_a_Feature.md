@@ -21,7 +21,7 @@ The services apply rules such as normalizing titles and setting the owner of a n
 
 ## Register the routes
 
-`src/app/server/routes/route.h` mounts `/api/todo-lists` and `/api/todo-items`. Both groups use `Auth()` and callable ownership middleware for record operations.
+`src/app/server/routes/todos.cpp` mounts `/api/todo-lists` and `/api/todo-items`. Both groups use `Auth()` and callable ownership middleware for record operations.
 
 | Operation | Request |
 | --- | --- |

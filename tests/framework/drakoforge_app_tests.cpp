@@ -6,6 +6,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
+#include <memory>
+
 using namespace APP_NAMESPACE;
 
 namespace {
@@ -73,6 +75,34 @@ using PreparedDatabaseInitializer = drogon::Task<int> (*)(
     const PreparedDatabase&, const TestConfig&, const ServerRuntime&);
 
 static_assert(!HasAppSetup<PreparedDatabaseInitializer>);
+
+struct RouteServices {
+    int count;
+    std::unique_ptr<int> limit;
+};
+
+struct AmbiguousRouteServices {
+    int first;
+    int second;
+};
+
+template <typename Services, typename Module>
+concept CanRegisterModule = requires(DrakoForgeApp<TestConfig, Services>& app,
+                                     Module module) { app.routes(module); };
+
+static_assert(CanRegisterModule<RouteServices,
+                                void (*)(int, ServerRuntime&, const Tokens&,
+                                         const std::unique_ptr<int>&)>);
+static_assert(CanRegisterModule<RouteServices, void (*)(ServerRuntime&,
+                                                        const RouteServices&)>);
+static_assert(CanRegisterModule<int, void (*)(ServerRuntime&)>);
+static_assert(
+    !CanRegisterModule<RouteServices, void (*)(ServerRuntime&, long)>);
+static_assert(!CanRegisterModule<AmbiguousRouteServices, void (*)(int)>);
+static_assert(!CanRegisterModule<RouteServices, void (*)(int&)>);
+static_assert(
+    !CanRegisterModule<RouteServices, void (*)(std::unique_ptr<int>)>);
+static_assert(!CanRegisterModule<int, void (*)(ServerRuntime&, long)>);
 
 struct StartupFixture {
     test_support::TemporaryDirectory directory;

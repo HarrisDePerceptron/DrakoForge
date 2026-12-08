@@ -44,19 +44,19 @@ class BookService {
 
 ## Route
 
-In `src/app/server/routes/route.h`, use the book service header and the
+In `src/app/server/routes/books.cpp`, use the book service header and the
 framework's server runtime, pagination, and JSON response helpers. Bind the
 service to the route so the handler can return the requested page as JSON.
 
 ```cpp
-inline drogon::Task<drogon::HttpResponsePtr>
+drogon::Task<drogon::HttpResponsePtr>
 list_books(std::shared_ptr<const BookService> service,
            drogon::HttpRequestPtr request) {
     auto books = co_await service->list(read_page(*request));
     co_return api_ok(*request, std::move(books));
 }
 
-inline void register_book_routes(ServerRuntime& runtime,
+void register_book_routes(ServerRuntime& runtime,
                                  std::shared_ptr<const BookService> service) {
     runtime.routes()
         .with(std::move(service))
@@ -92,13 +92,13 @@ co_await daos.books.insert_if_absent<&Book::title>(std::move(seed));
 Pass `std::make_shared<BookService>(std::move(daos.books))` as the final argument
 to the existing `std::make_shared<Services>()` call.
 
-In `src/app/server/routes/route.h`, add a callback to the chain in
-`register_app_routes()` to pass the book service to its route module.
+Expose the initialized `books` handle as a `std::shared_ptr<const BookService>`
+field on `AppDependencies` in `setup_server()`. Declare `register_book_routes()`
+in `src/app/server/routes/route.h` and register it by name. The framework matches
+the service parameter to the setup result by type.
 
 ```cpp
-.routes([](ServerRuntime& runtime, const std::shared_ptr<Services>& services) {
-    register_book_routes(runtime, services->books);
-})
+.routes(route_detail::register_book_routes)
 ```
 
 ## Run and call the endpoint

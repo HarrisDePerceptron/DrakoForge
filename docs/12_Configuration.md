@@ -13,7 +13,7 @@ struct Config {
     bool show_welcome = true;
 
     void validate() const {
-        // Keep the existing server and demo-credential checks here.
+        // Keep the existing demo-credential checks here.
         if (site_name.empty())
             throw std::runtime_error("site_name must not be empty");
         if (items_per_page < 1)
@@ -22,23 +22,25 @@ struct Config {
 };
 ```
 
-Add the matching keys at the top level of `config.json`.
+Add the matching keys under `application` in `config.json`.
 
 ```json
 {
-  "site_name": "Books",
-  "items_per_page": 10,
-  "show_welcome": false
+  "application": {
+    "site_name": "Books",
+    "items_per_page": 10,
+    "show_welcome": false
+  }
 }
 ```
 
-`DrakoForgeApp` calls `load_config<Config>(root)` to read the settings
-and validates them after applying environment overrides. To see the values at
-startup, include `<print>` in `src/app/server/server.h` and print them after
-loading the config.
+`DrakoForgeApp` loads `AppConfig<Config>` and validates both the `server`
+and `application` sections after applying environment overrides. Omit either
+section to use its C++ defaults. The setup callback receives the application
+settings as `const Config&`. To see the values at startup, include `<print>`
+in `src/app/server/server.h` and print them inside `setup_server()`.
 
 ```cpp
-const auto config = load_config<Config>(root);
 std::println("Starting {} ({} items per page, welcome: {})",
              config.site_name, config.items_per_page, config.show_welcome);
 ```
@@ -47,7 +49,7 @@ Run with an environment override. The app prints
 `Starting Local Books (10 items per page, welcome: false)`.
 
 ```sh
-APP_SITE_NAME="Local Books" xmake run app_server
+APP_APPLICATION_SITE_NAME="Local Books" xmake run app_server
 ```
 
 ## Environment overrides
@@ -55,8 +57,8 @@ APP_SITE_NAME="Local Books" xmake run app_server
 Settings resolve from the process environment, then `.env`, then
 `config.json`, then C++ defaults. To name an override, join the uppercase
 members of its field path with underscores and add the `APP_` prefix.
-For example, `test_user` maps to `APP_TEST_USER` and `server.port` maps to
-`APP_SERVER_PORT`.
+For example, `application.test_user` maps to `APP_APPLICATION_TEST_USER` and
+`server.port` maps to `APP_SERVER_PORT`.
 
 Use one `KEY=VALUE` per line in `.env`. Blank lines and lines beginning with
 `#` are ignored. Outer single or double quotes preserve whitespace and special
@@ -119,10 +121,33 @@ controls where uploaded files are stored. For older links issued with custom
 settings, replace the old upload URL prefix with `/public/uploads/` and keep
 the filename.
 
+## Supply settings from C++
+
+Pass explicit settings to startup and migrations when the caller assembles
+them at runtime.
+
+```cpp
+ServerConfig server;
+server.port = 8081;
+server.database.sqlite.filename = "example.sqlite3";
+Config settings;
+
+auto app = forge();
+if (const auto result = app.migrate(root, server, MigrationMode::apply);
+    result != 0)
+    return result;
+return app.run_server(root, server, settings);
+```
+
+These overloads skip `config.json` and `.env` loading. They validate the
+supplied settings. JWT signing and libpq credentials can still use the process
+environment.
+
 ## Demo credentials and JWT signing
 
-Set `test_user` and `test_password` together, or supply them as `APP_TEST_USER`
-and `APP_TEST_PASSWORD`. If both are omitted, the server generates credentials
+Set `application.test_user` and `application.test_password` together, or use
+`APP_APPLICATION_TEST_USER` and `APP_APPLICATION_TEST_PASSWORD`. If both are
+omitted, the server generates credentials
 when it first creates the demo account and prints them at startup. Use the
 shipped demo credentials for local testing.
 
