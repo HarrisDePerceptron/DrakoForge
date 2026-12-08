@@ -65,13 +65,13 @@
         ["drogon v1.9.14#51bfd714"] = {
             version = "v1.9.14"
         },
-        ["glaze v7.0.2#f56260b5"] = {
+        ["glaze v7.9.0#f56260b5"] = {
             repo = {
                 branch = "master",
                 commit = "960071ea04b82b19ab77accc8edc50ae03c1a28c",
                 url = "https://gitlab.com/tboox/xmake-repo.git"
             },
-            version = "v7.0.2"
+            version = "v7.9.0"
         },
         ["jsoncpp#f56260b5"] = {
             repo = {
@@ -244,13 +244,13 @@
         ["drogon v1.9.14#51bfd714"] = {
             version = "v1.9.14"
         },
-        ["glaze v7.0.2#f56260b5"] = {
+        ["glaze v7.9.0#f56260b5"] = {
             repo = {
                 branch = "master",
                 commit = "960071ea04b82b19ab77accc8edc50ae03c1a28c",
                 url = "https://gitlab.com/tboox/xmake-repo.git"
             },
-            version = "v7.0.2"
+            version = "v7.9.0"
         },
         ["jsoncpp#f56260b5"] = {
             repo = {
@@ -420,13 +420,13 @@
         ["drogon v1.9.14#3cee8ea1"] = {
             version = "v1.9.14"
         },
-        ["glaze v7.0.2#f56260b5"] = {
+        ["glaze v7.9.0#f56260b5"] = {
             repo = {
                 branch = "master",
                 commit = "9bf30fdddc25f58bf7c966da383c8659246e0a3d",
                 url = "https://github.com/xmake-io/xmake-repo.git"
             },
-            version = "v7.0.2"
+            version = "v7.9.0"
         },
         ["jsoncpp#f56260b5"] = {
             repo = {

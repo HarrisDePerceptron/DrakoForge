@@ -32,7 +32,9 @@ TodoItemService::create_for(UserRecord::Id owner, Create input) const {
 
 drogon::Task<bool> TodoItemService::owns(UserRecord::Id owner, Id id) const {
     const auto item = co_await this->dao().find_by_id(id).collect();
-    co_return item&& co_await lists_->owns(owner, item->list_id.value.key());
+    if (!item)
+        co_return false;
+    co_return co_await lists_->owns(owner, item->list_id.value.key());
 }
 
 }

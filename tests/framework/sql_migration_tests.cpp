@@ -2,10 +2,12 @@
 #include "support/database_fixture.h"
 #include "support/temporary_directory.h"
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <format>
 #include <fstream>
+#include <string_view>
 
 namespace {
 
@@ -21,7 +23,8 @@ std::vector<TableSchema> app_tables(const DatabaseBackendPtr& db) {
 }
 
 std::vector<TableSchema> before_new_field(std::vector<TableSchema> tables) {
-    auto& todos = *std::ranges::find(tables, "todo_lists", &TableSchema::name);
+    auto& todos = *std::ranges::find(tables, std::string_view{"todo_lists"},
+                                     &TableSchema::name);
     std::erase_if(todos.columns, [](const auto& column) {
         return column.name == "new_field";
     });
@@ -80,8 +83,8 @@ TEST_CASE("Local SQL generation emits and reuses a nullable-column migration",
     auto tables = app_tables(db);
     auto previous = load_sql_migrations(files, uses_postgres(db));
     REQUIRE(run(db, previous, tables, MigrationMode::apply).database);
-    auto& table =
-        *std::ranges::find(tables, "social_posts", &TableSchema::name);
+    auto& table = *std::ranges::find(tables, std::string_view{"social_posts"},
+                                     &TableSchema::name);
     table.columns.insert(
         table.columns.begin(),
         {"summary", ColumnType::text, true, false, false, false, {}});
@@ -202,8 +205,8 @@ TEST_CASE("SQL history replays an optional addition before a later rename",
          R"(ALTER TABLE "social_posts" RENAME COLUMN "summary" TO "excerpt";)"});
     auto batch = load_sql_migrations(files, uses_postgres(db));
     auto tables = app_tables(db);
-    auto& table =
-        *std::ranges::find(tables, "social_posts", &TableSchema::name);
+    auto& table = *std::ranges::find(tables, std::string_view{"social_posts"},
+                                     &TableSchema::name);
     table.columns.insert(
         table.columns.begin(),
         {"excerpt", ColumnType::text, true, false, false, false, {}});

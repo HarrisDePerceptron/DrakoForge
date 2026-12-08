@@ -111,7 +111,12 @@ template <typename Aggregate> struct SetupDaoAggregate {
     template <std::size_t... Index>
     static drogon::Task<Aggregate> init(const PreparedDatabase& database,
                                         std::index_sequence<Index...>) {
-        co_return Aggregate{co_await Dao<Index>::init(database)...};
+        std::tuple<std::optional<Dao<Index>>...> daos;
+        // Complete each await before starting the next DAO initialization.
+        (static_cast<void>(std::get<Index>(daos).emplace(
+             co_await Dao<Index>::init(database))),
+         ...);
+        co_return Aggregate{std::move(*std::get<Index>(daos))...};
     }
 };
 

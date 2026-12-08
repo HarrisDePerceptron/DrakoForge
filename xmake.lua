@@ -90,7 +90,7 @@ if has_config("postgresql") then
 	drogon_configs.libpq = true
 end
 add_requires("drogon v1.9.14", { configs = drogon_configs, system = false })
-add_requires("glaze v7.0.2", "jwt-cpp 0.7.2")
+add_requires("glaze v7.9.0", "jwt-cpp 0.7.2")
 add_requires("magic_enum v0.9.8")
 add_requires("libsodium", "catch2 3.x", "cli11 v2.7.2")
 

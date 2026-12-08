@@ -16,7 +16,7 @@ RUN cp public/demo.css /tmp/committed-demo.css \
         || { echo 'Regenerate public/demo.css with npm run build:css and commit it.' >&2; exit 1; }) \
     && rm public/tailwind.css
 
-FROM gcc:15.3.0-trixie@sha256:169ad652c36ea40af75d6a66682f527dbf0ad02982295d0a8c76f2ee803efeae AS toolchain
+FROM gcc:16.2.0-trixie@sha256:b560ecf8f694944afa8137ba7462a73f75bb799880535fcd7e0dfc890ba8b27a AS toolchain
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         autoconf automake clang-format cmake libncurses-dev libreadline-dev \
@@ -63,10 +63,30 @@ ENV HOME=/dev-home XMAKE_ROOT=n
 USER ${DEV_UID}:${DEV_GID}
 ENTRYPOINT ["node", "/usr/local/lib/drakoforge/dev.mjs"]
 
-FROM database-toolchain AS dependencies
+FROM database-toolchain AS dependency-base
+# Use the same recipe mirror as the Linux dependency lock.
+RUN printf '%s\n' 'http1.1' 'retry = 3' 'retry-all-errors' > /root/.curlrc \
+    && git config --global url.https://gitlab.com/tboox/xmake-repo.git.insteadOf \
+        https://github.com/xmake-io/xmake-repo.git
+
+FROM dependency-base AS dependency-setup
+ARG TARGETARCH
+ARG XMAKE_VERBOSE=0
 COPY xmake.lua xmake-requires.lock ./
 COPY src/framework/xmake/ ./src/framework/xmake/
-RUN xmake f -y -m release --toolchain=gcc --postgresql="$ENABLE_POSTGRESQL"
+RUN --mount=type=cache,id=drakoforge-xmake-downloads-${TARGETARCH},target=/root/.xmake/cache/packages,sharing=locked \
+    --mount=type=cache,id=drakoforge-xmake-installed-${GCC_VERSION}-${TARGETARCH}-postgresql-${ENABLE_POSTGRESQL},target=/root/.xmake/packages,sharing=locked \
+    set --; \
+    if [ "$XMAKE_VERBOSE" = 1 ]; then set -- -v; fi; \
+    xmake f "$@" -y -m release --toolchain=gcc --postgresql="$ENABLE_POSTGRESQL" \
+    && mkdir /xmake-installed \
+    && cp -a /root/.xmake/packages/. /xmake-installed/
+
+FROM dependency-base AS dependencies
+# Mount contents are local to the builder. Restore the package paths for subsequent stages.
+COPY --from=dependency-setup /work/ /work/
+COPY --from=dependency-setup /root/.xmake/ /root/.xmake/
+COPY --from=dependency-setup /xmake-installed/ /root/.xmake/packages/
 
 # Export this target to refresh a platform lock without compiling the app.
 FROM scratch AS dependency-lock
@@ -90,25 +110,29 @@ RUN xmake build -j2 app_server \
     && install -Dm644 "$(g++ -print-file-name=libstdc++.so.6)" /out/lib/libstdc++.so.6 \
     && strip --strip-unneeded /out/lib/libstdc++.so.6
 
-FROM build AS test-sqlite
+FROM build AS test-build
 COPY tests ./tests
 RUN xmake build -j2 app_tests \
-    && xmake build -j2 app_e2e_tests \
-    && xmake test --output-on-failure
+    && xmake build -j2 app_e2e_tests
 
-FROM test-sqlite AS test
+FROM test-build AS test-sqlite
+RUN xmake test --output-on-failure
+
+FROM test-sqlite AS postgres-test-runtime
 RUN test "$ENABLE_POSTGRESQL" = y
 RUN apt-get update \
     && apt-get install -y --no-install-recommends postgresql \
     && rm -rf /var/lib/apt/lists/*
+
+FROM postgres-test-runtime AS test
 RUN pg_ctlcluster 17 main start \
     && runuser -u postgres -- createuser --createrole root \
     && runuser -u postgres -- createdb --owner=root drakoforge_test \
     && runuser -u postgres -- createdb --owner=root drakoforge_e2e_test \
     && TEST_POSTGRES_CONNECTION='host=/var/run/postgresql dbname=drakoforge_test user=root' \
-       build/linux/*/release/app_tests \
+       xmake test --output-on-failure app_tests/suite \
     && TEST_POSTGRES_CONNECTION='host=/var/run/postgresql dbname=drakoforge_e2e_test user=root' \
-       build/linux/*/release/app_e2e_tests \
+       xmake test --output-on-failure app_e2e_tests/suite \
     && pg_ctlcluster 17 main stop
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime

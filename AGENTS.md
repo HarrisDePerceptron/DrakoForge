@@ -72,6 +72,7 @@ auto posts = co_await post_dao.find()
 ## Testing
 
 - Use native Xmake builds and tests for local verification. Run Docker builds or Docker development tests only when the task requires validating container-specific behavior or the user explicitly requests them.
+- When verification depends on a very long build, first give the user the command to run and ask them to share the output. Run the build yourself if the user explicitly asks you to handle it.
 - Run the Catch2 suite with `xmake test --output-on-failure`. Name test files `*_tests.cpp` and describe the observable behavior in each test case name.
 - Run a focused group with `xmake run app_tests '[config]'` or another Catch2 tag. Use `xmake f -m debug -o build/sanitized --sanitizers=y` for local ASan and UBSan checks. See the [development guide](docs/10_Development.md#sanitizers) for the full commands.
 - Give each test case one behavior or a closely related scenario. Use separate cases for successful operations, expected errors, and edge conditions. Keep related assertions together when they verify the same outcome.

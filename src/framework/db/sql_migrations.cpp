@@ -617,9 +617,9 @@ SqlMigrationBatch load_sql_migrations(std::span<const MigrationFile> files,
                    migration_checksum(file->contents);
         };
         auto checksum = migration_checksum(
-            scripts.common ? fingerprint(*scripts.common)
-                           : fingerprint(*scripts.sqlite) +
-                                 fingerprint(*scripts.postgres));
+            scripts.common
+                ? fingerprint(scripts.common)
+                : fingerprint(scripts.sqlite) + fingerprint(scripts.postgres));
         batch.migrations.push_back(
             {id,
              [script = postgres ? std::move(pg) : std::move(sqlite),
