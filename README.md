@@ -10,6 +10,7 @@ the foundations for building type-safe, database-backed web applications.
 - [Composable, type-safe routing](docs/7_Routing.md#combine-route-groups)
 - Consistent JSON responses
 - [Code-first database migrations](docs/5_Database_and_DAOs.md#evolve-a-schema)
+- [Recover migration files](docs/5_Database_and_DAOs.md#recover-migration-files)
 - [SQLite and experimental PostgreSQL](docs/12_Configuration.md#database)
 - [Automatic CRUD generation](docs/8_CRUD.md)
 - Coroutine-enabled, high-throughput I/O

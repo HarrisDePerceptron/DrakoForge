@@ -9,6 +9,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -145,19 +146,19 @@ drogon::Task<drogon::orm::Result> await_query(Awaiter query) {
     co_return std::move(*result);
 }
 
-// Text-format integral parameters let PostgreSQL infer the target width
+// Text-format numeric parameters let PostgreSQL infer the target width
 // from the expression, instead of requiring the binder's binary width.
 template <typename T>
 void bind_argument(drogon::orm::internal::SqlBinder& binder,
                    drogon::orm::ClientType client_type, const T& value) {
     using Scalar = typename Nullable<T>::Type;
-    if constexpr (std::integral<Scalar>) {
+    if constexpr (std::integral<Scalar> || std::floating_point<Scalar>) {
         if (client_type == drogon::orm::ClientType::PostgreSQL) {
             const auto bind_scalar = [&](Scalar scalar) {
                 if constexpr (std::same_as<Scalar, bool>)
                     binder << std::string(scalar ? "true" : "false");
                 else
-                    binder << std::to_string(scalar);
+                    binder << std::format("{}", scalar);
             };
             if constexpr (std::same_as<T, Scalar>) {
                 bind_scalar(value);

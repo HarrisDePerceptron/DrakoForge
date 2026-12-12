@@ -104,7 +104,8 @@ TEST_CASE("Programmatic migrations use the supplied server settings",
     ServerConfig server;
     server.database.sqlite.filename = "supplied.sqlite3";
     auto app = forge();
-    REQUIRE(app.migrate(temporary.path(), server, MigrationMode::apply) == 0);
+    REQUIRE(app.migrate(temporary.path(), server, MigrationMode::apply, true) ==
+            0);
     const auto state = temporary.path() / server.state_directory;
     CHECK(std::filesystem::is_regular_file(state / "supplied.sqlite3"));
     CHECK_FALSE(std::filesystem::exists(state / "from-file.sqlite3"));

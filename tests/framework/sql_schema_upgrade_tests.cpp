@@ -22,7 +22,7 @@ DatabaseColumn field(std::string name, ColumnType type = ColumnType::text,
 
 TableSchema table(std::string name, std::vector<DatabaseColumn> columns,
                   bool generated = false) {
-    auto id = field("id", ColumnType::integer);
+    auto id = field("id", ColumnType::int64);
     id.primary = true;
     id.generated = generated;
     columns.insert(columns.begin(), std::move(id));
@@ -32,7 +32,7 @@ TableSchema table(std::string name, std::vector<DatabaseColumn> columns,
 
 DatabaseColumn reference(std::string name, std::string_view parent,
                          std::string_view key = "id",
-                         ColumnType type = ColumnType::integer) {
+                         ColumnType type = ColumnType::int64) {
     auto column = field(std::move(name), type);
     column.foreign_key = ForeignKey{parent, key};
     return column;
@@ -165,7 +165,7 @@ class Upgrade {
 std::string rebuild_items(std::string_view definition, std::string_view value) {
     return "CREATE TABLE replacement (id INTEGER NOT NULL PRIMARY KEY, value " +
            std::string(definition) +
-           ", deleted_at TEXT); "
+           ", deleted_at DATETIME); "
            "INSERT INTO replacement SELECT id, " +
            std::string(value) +
            ", deleted_at FROM items; DROP TABLE items; "
@@ -327,6 +327,96 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "Removed fields generate reviewed drops that preserve data and timestamps",
+    "[sql-migrations][drops]") {
+    auto indexed = field("old_note", ColumnType::text, true);
+    indexed.indexed = true;
+    auto items = table("items", {field("value"), field("obsolete"), indexed});
+    for (auto name : {"created_at", "updated_at"}) {
+        auto stamp = field(name, ColumnType::datetime, true);
+        stamp.timestamp = true;
+        items.columns.push_back(stamp);
+    }
+    Upgrade db({items});
+    db.query("INSERT INTO items(id,value,obsolete,old_note) "
+             "VALUES(1,'keep','discard','note')");
+    auto next = db.desired;
+    next[0].columns.erase(next[0].columns.begin() + 2,
+                          next[0].columns.begin() + 4);
+    TemporaryDirectory checkout;
+    const auto files = db.sources();
+    write_sources(checkout, files);
+    const auto generate = [&] {
+        return drogon::sync_wait(generate_local_sql_migrations(
+            checkout.path(), files, next, db.postgres(), db.database));
+    };
+    auto batch = generate();
+    REQUIRE(batch.migrations.size() == 2);
+    const auto script = read_source(
+        checkout, db.postgres() ? "00000000000001_schema_changes.postgres.sql"
+                                : "00000000000001_schema_changes.sqlite.sql");
+    CHECK(script.starts_with("-- drakoforge:review"));
+    CHECK_FALSE(script.contains("drakoforge:draft"));
+    CHECK(script.contains("DROP INDEX"));
+    CHECK(script.contains("DROP COLUMN \"obsolete\""));
+    CHECK(script.contains("DROP COLUMN \"old_note\""));
+    CHECK_FALSE(script.contains("CASCADE"));
+    CHECK_THROWS(db.run(batch, next, MigrationMode::apply));
+    CHECK(db.query("SELECT old_note FROM items")[0][0].as<std::string>() ==
+          "note");
+    batch.policy.approved =
+        db.run(batch, next, MigrationMode::status).report.pending;
+    REQUIRE(db.run(batch, next, MigrationMode::apply).database);
+    CHECK(db.query("SELECT value FROM items")[0][0].as<std::string>() ==
+          "keep");
+    CHECK_THROWS(db.query("SELECT obsolete FROM items"));
+    db.query("UPDATE items SET updated_at=NULL");
+    db.query("UPDATE items SET value='edited'");
+    CHECK_FALSE(db.query("SELECT updated_at FROM items")[0][0].isNull());
+    CHECK(generate().migrations.size() == 2);
+    CHECK(db.query("SELECT checksum FROM _drakoforge_migration_files WHERE "
+                   "migration_id='00000000000001_schema_changes'")[0][0]
+              .as<std::string>() == migration_checksum(script));
+}
+
+TEST_CASE("A possible rename or dependent field keeps a blocking draft",
+          "[sql-migrations][drops]") {
+    auto old = field("old_name");
+    bool rename = false;
+    SECTION("Possible rename") { rename = true; }
+    SECTION("Unique constraint") { old.unique = true; }
+    SECTION("Foreign key") { old = reference("old_name", "owners"); }
+    Upgrade db({table("owners", {}), table("items", {field("value"), old})});
+    auto next = db.desired;
+    auto& columns = next[1].columns;
+    if (rename)
+        columns[2].name = "new_name";
+    else
+        columns.erase(columns.begin() + 2);
+    TemporaryDirectory checkout;
+    auto files = db.sources();
+    write_sources(checkout, files);
+    auto generate = [&] {
+        return drogon::sync_wait(generate_local_sql_migrations(
+            checkout.path(), files, next, db.postgres(), db.database));
+    };
+    CHECK_THROWS_WITH(generate(), Catch::Matchers::ContainsSubstring(
+                                      "Incomplete SQL migration"));
+    auto name = db.postgres() ? "00000000000001_schema_changes.postgres.sql"
+                              : "00000000000001_schema_changes.sqlite.sql";
+    const auto draft = read_source(checkout, name);
+    CHECK(draft.contains("old_name"));
+    CHECK_FALSE(draft.contains("DROP COLUMN"));
+    if (rename)
+        CHECK(draft.contains("-- ALTER TABLE \"items\" RENAME COLUMN "
+                             "\"old_name\" TO \"new_name\";"));
+    std::ofstream(checkout.path() / name, std::ios::app) << "-- my edit\n";
+    CHECK_THROWS(generate());
+    CHECK(read_source(checkout, name) == draft + "-- my edit\n");
+    CHECK(db.history() == 1);
+}
+
+TEST_CASE(
     "Explicit SQL drops a column and a table while preserving neighboring data",
     "[sql-migrations]") {
     Upgrade db({table("items", {field("value"), field("obsolete")}),
@@ -348,7 +438,7 @@ TEST_CASE(
     const auto draft = read_source(
         checkout, db.postgres() ? "00000000000001_schema_changes.postgres.sql"
                                 : "00000000000001_schema_changes.sqlite.sql");
-    CHECK(draft.contains("column obsolete"));
+    CHECK(draft.contains("DROP COLUMN \"obsolete\""));
     CHECK_FALSE(draft.contains("DROP TABLE"));
     CHECK(db.history() == 1);
 
@@ -395,7 +485,7 @@ TEST_CASE("Reviewed SQL converts a column or rolls back invalid data",
     db.query(
         "INSERT INTO items(id, value) VALUES (1, 'not a number'), (2, '42')");
     auto next = db.desired;
-    next[0].columns[1].type = ColumnType::integer;
+    next[0].columns[1].type = ColumnType::int64;
     const std::string convert =
         db.postgres()
             ? "ALTER TABLE items ALTER COLUMN value TYPE BIGINT USING "
@@ -457,9 +547,9 @@ TEST_CASE("Nullable SQL generation only targets the configured backend",
     auto next = db.desired;
     auto& columns = next[0].columns;
     columns.push_back(field("summary", ColumnType::text, true));
-    columns.push_back(field("count", ColumnType::integer, true));
+    columns.push_back(field("count", ColumnType::int64, true));
     columns.push_back(field("enabled", ColumnType::boolean, true));
-    columns.push_back(field("average", ColumnType::real, true));
+    columns.push_back(field("average", ColumnType::float64, true));
 
     TemporaryDirectory checkout;
     const auto sources = db.sources();
@@ -482,7 +572,7 @@ TEST_CASE("Nullable SQL generation only targets the configured backend",
     CHECK(sql.contains(db.postgres() ? "ADD COLUMN \"count\" BIGINT;"
                                      : "ADD COLUMN \"count\" INTEGER;"));
     CHECK(sql.contains(db.postgres() ? "ADD COLUMN \"enabled\" BOOLEAN;"
-                                     : "ADD COLUMN \"enabled\" INTEGER;"));
+                                     : "ADD COLUMN \"enabled\" INTEGER CHECK"));
     CHECK(sql.contains(db.postgres()
                            ? "ADD COLUMN \"average\" DOUBLE PRECISION;"
                            : "ADD COLUMN \"average\" REAL;"));
@@ -530,7 +620,7 @@ TEST_CASE(
         checkout.path() / (db.postgres() ? sqlite_name : pg_name)));
     CHECK(sql.contains("TEXT NOT NULL DEFAULT 'O''Reilly'"));
     CHECK(sql.contains(db.postgres() ? "BOOLEAN NOT NULL DEFAULT true"
-                                     : "INTEGER NOT NULL DEFAULT 1"));
+                                     : "NOT NULL DEFAULT 1"));
     CHECK_THROWS_WITH(
         db.run(batch, next, MigrationMode::apply),
         Catch::Matchers::ContainsSubstring("require confirmation"));
@@ -621,7 +711,7 @@ TEST_CASE("An incomplete backfill draft holds the whole generated edit",
                   "ALTER TABLE items ALTER COLUMN required SET NOT NULL;"
                 : "CREATE TABLE replacement (id INTEGER NOT NULL PRIMARY KEY, "
                   "value TEXT NOT NULL, summary TEXT, required TEXT NOT NULL, "
-                  "deleted_at TEXT); "
+                  "deleted_at DATETIME); "
                   "INSERT INTO replacement SELECT id, value, NULL, value, "
                   "deleted_at FROM items; "
                   "DROP TABLE items; ALTER TABLE replacement RENAME TO items;");
@@ -658,7 +748,7 @@ TEST_CASE("Retargeting a foreign key rolls back when a parent is missing",
               "ON UPDATE RESTRICT ON DELETE RESTRICT;"
             : "CREATE TABLE replacement (id INTEGER NOT NULL PRIMARY KEY, "
               "owner_id INTEGER NOT NULL REFERENCES reviewers(id) "
-              "ON UPDATE RESTRICT ON DELETE RESTRICT, deleted_at TEXT);"
+              "ON UPDATE RESTRICT ON DELETE RESTRICT, deleted_at DATETIME);"
               "INSERT INTO replacement SELECT id, owner_id, deleted_at FROM "
               "items;"
               "DROP TABLE items; ALTER TABLE replacement RENAME TO items;";
@@ -688,21 +778,27 @@ TEST_CASE("An explicit primary key migration preserves child references",
     next[0].columns[0].primary = true;
     next[1].columns[1] =
         reference("item_code", "items", "code", ColumnType::text);
+    const std::string stamp_type =
+        db.postgres() ? "TIMESTAMPTZ(3)" : "DATETIME";
     const std::string child_id_type = db.postgres() ? "BIGINT" : "INTEGER";
     db.apply(
         next,
         "CREATE TEMP TABLE copy_children AS SELECT id, "
         "CAST(item_id AS TEXT) AS item_code, deleted_at FROM children;"
         "DROP TABLE children;"
-        "CREATE TABLE next_items (code TEXT NOT NULL PRIMARY KEY, deleted_at "
-        "TEXT);"
-        "INSERT INTO next_items SELECT CAST(id AS TEXT), deleted_at FROM items;"
-        "DROP TABLE items; ALTER TABLE next_items RENAME TO items;"
-        "CREATE TABLE children (id " +
+        "CREATE TABLE next_items (code TEXT NOT NULL PRIMARY KEY, deleted_at " +
+            stamp_type +
+            ");"
+            "INSERT INTO next_items SELECT CAST(id AS TEXT), deleted_at FROM "
+            "items;"
+            "DROP TABLE items; ALTER TABLE next_items RENAME TO items;"
+            "CREATE TABLE children (id " +
             child_id_type +
             " NOT NULL PRIMARY KEY, item_code TEXT NOT NULL REFERENCES "
             "items(code) "
-            "ON UPDATE RESTRICT ON DELETE RESTRICT, deleted_at TEXT);"
+            "ON UPDATE RESTRICT ON DELETE RESTRICT, deleted_at " +
+            stamp_type +
+            ");"
             "INSERT INTO children SELECT id, item_code, deleted_at FROM "
             "copy_children;"
             "DROP TABLE copy_children;",
@@ -756,10 +852,15 @@ TEST_CASE(
               "CREATE INDEX items_updated_at_idx ON items(updated_at DESC);"
             : "CREATE INDEX idx_5_items_created_at ON items(created_at DESC);"
               "CREATE INDEX idx_5_items_updated_at ON items(updated_at DESC);";
-    db.apply(next,
-             std::string("ALTER TABLE items ADD COLUMN created_at TEXT;"
-                         "ALTER TABLE items ADD COLUMN updated_at TEXT;") +
-                 create);
+    db.apply(
+        next,
+        std::string(db.postgres()
+                        ? "ALTER TABLE items ADD COLUMN created_at "
+                          "TIMESTAMPTZ(3);ALTER TABLE items ADD COLUMN "
+                          "updated_at TIMESTAMPTZ(3);"
+                        : "ALTER TABLE items ADD COLUMN created_at DATETIME;"
+                          "ALTER TABLE items ADD COLUMN updated_at DATETIME;") +
+            create);
     CHECK(db.query("SELECT updated_at FROM items WHERE id = 1")[0][0].isNull());
     db.query("UPDATE items SET value = 'changed' WHERE id = 1");
     CHECK_FALSE(

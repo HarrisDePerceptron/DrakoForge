@@ -57,12 +57,16 @@ SocialPostDao::read_views(std::int64_t user, std::int64_t limit,
     for (const auto& row : rows) {
         std::optional<CommentView> latest;
         if (!row[7].isNull()) {
-            latest = CommentView{
-                row[7].as<std::int64_t>(), row[8].as<std::string>(),
-                row[9].as<std::string>(), row[10].as<std::string>()};
+            latest =
+                CommentView{row[7].as<std::int64_t>(), row[8].as<std::string>(),
+                            row[9].as<std::string>(),
+                            detail::format_dao_date_time(
+                                detail::read_scalar<DaoDateTime>(row[10]))};
         }
         result.push_back({row[0].as<std::int64_t>(), row[1].as<std::string>(),
-                          row[2].as<std::string>(), row[3].as<std::string>(),
+                          row[2].as<std::string>(),
+                          detail::format_dao_date_time(
+                              detail::read_scalar<DaoDateTime>(row[3])),
                           row[4].as<std::int64_t>(), row[5].as<std::int64_t>(),
                           row[6].as<bool>(), std::move(latest)});
     }
