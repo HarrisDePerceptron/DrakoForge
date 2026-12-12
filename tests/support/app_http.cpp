@@ -88,6 +88,10 @@ class TestApp {
             if (forge().migrate(root_.path(), server, MigrationMode::apply) !=
                 0)
                 throw std::runtime_error("Could not prepare the E2E database");
+        } else if (forge().migrate(root_.path(), server, MigrationMode::apply,
+                                   true) != 0) {
+            throw std::runtime_error(
+                "Could not prepare isolated SQLite E2E database");
         }
         database_ = resolve_server_config(root_.path(), server).database;
         if (setenv("APP_JWT_SECRET", std::string(64, '1').c_str(), 1) != 0)

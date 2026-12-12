@@ -279,8 +279,10 @@ TEST_CASE("Base DAO adds eligible columns transactionally and preserves "
     const auto path = temporary.path() / "upgrade.sqlite3";
     const auto legacy = drogon::orm::DbClient::newSqlite3Client(
         "filename='" + path.string() + "'", 1);
-    legacy->execSqlSync("CREATE TABLE indexed_records (id INTEGER PRIMARY KEY "
-                        "NOT NULL, category TEXT NOT NULL)");
+    legacy->execSqlSync(
+        "CREATE TABLE indexed_records (id INTEGER PRIMARY KEY "
+        "NOT NULL CHECK (\"id\" IS NULL OR (typeof(\"id\") = 'integer' AND "
+        "\"id\" BETWEEN -2147483648 AND 2147483647)), category TEXT NOT NULL)");
     legacy->execSqlSync("INSERT INTO indexed_records VALUES (7, 'original')");
     legacy->execSqlSync("CREATE TABLE unrelated (category TEXT)");
     const auto database = open_test_database(path);

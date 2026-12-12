@@ -43,6 +43,7 @@ constexpr DaoDateTime parse_dao_date_time(std::string_view text) {
            milliseconds{number(20, 3)};
 }
 
+DaoDateTime read_dao_date_time(std::string text);
 std::string format_dao_date_time(DaoDateTime value);
 
 }

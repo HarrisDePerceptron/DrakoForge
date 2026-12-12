@@ -1,3 +1,4 @@
+#include "sql_types.h"
 #include "database_backend.h"
 #include "sql_literal.h"
 
@@ -26,20 +27,6 @@ namespace {
 using detail::quote_identifier;
 using detail::SchemaMode;
 using detail::sql_literal;
-
-std::string_view sqlite_type(ColumnType type) {
-    switch (type) {
-    case ColumnType::text:
-    case ColumnType::datetime:
-        return "TEXT";
-    case ColumnType::integer:
-    case ColumnType::boolean:
-        return "INTEGER";
-    case ColumnType::real:
-        return "REAL";
-    }
-    throw std::invalid_argument("unsupported SQLite column type");
-}
 
 std::optional<std::string> sqlite_default(const DatabaseColumn& field) {
     if (!field.default_value)
@@ -300,6 +287,10 @@ class SqliteSchema {
     drogon::Task<> validate_enum_constraints() const {
         const auto definition = co_await table_definition();
         for (const auto& field : schema_) {
+            const auto check = detail::scalar_check(
+                field.type, quote_identifier(field.name), false);
+            if (!check.empty() && !definition.contains(check))
+                schema_error("missing scalar constraint on " + field.name);
             if (field.enum_labels.empty()
                     ? definition.contains(enum_constraint_name(field))
                     : !definition.contains(enum_constraint(field))) {
@@ -310,7 +301,7 @@ class SqliteSchema {
 
     static std::string column_definition(const DatabaseColumn& field) {
         auto definition = quote_identifier(field.name) + " " +
-                          std::string(sqlite_type(field.type));
+                          std::string(detail::sql_type(field.type, false));
         if (field.primary)
             definition += " PRIMARY KEY";
         if (field.generated)
@@ -326,6 +317,8 @@ class SqliteSchema {
                           " (" + quote_identifier(target->column) +
                           ") ON UPDATE RESTRICT ON DELETE RESTRICT";
         }
+        definition += detail::scalar_check(field.type,
+                                           quote_identifier(field.name), false);
         if (!field.enum_labels.empty())
             definition += " " + enum_constraint(field);
         return definition;
@@ -348,7 +341,8 @@ class SqliteSchema {
                                      std::string(target.table));
             if (parent.size() != 1 ||
                 parent[0][0].as<std::string>() != target.column ||
-                parent[0][1].as<std::string>() != sqlite_type(field.type)) {
+                parent[0][1].as<std::string>() !=
+                    detail::sql_type(field.type, false)) {
                 schema_error("invalid foreign key target for " + field.name);
             }
 
@@ -428,7 +422,7 @@ class SqliteSchema {
             if (!default_field.isNull())
                 actual_default = default_field.template as<std::string>();
             if ((*actual)[1].template as<std::string>() !=
-                    sqlite_type(expected.type) ||
+                    detail::sql_type(expected.type, false) ||
                 (*actual)[2].template as<int>() != !expected.nullable ||
                 (*actual)[3].template as<int>() != expected.primary ||
                 unique != (expected.unique && !expected.primary) ||

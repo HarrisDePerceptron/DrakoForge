@@ -52,7 +52,7 @@ For custom queries, derive from `BaseDao<Record, YourDao>` and privately inherit
 
 | Declaration | Behavior |
 | --- | --- |
-| `T field` | Required column. Supported types are `std::string`, signed integers, `bool`, `double`, `DaoDateTime`, and scoped enums. Scoped enums are stored by enumerator name. |
+| `T field` | Required column. Supported types are `std::string`, signed integers, `bool`, `float`, `double`, `DaoDateTime`, and scoped enums. Scoped enums are stored by enumerator name. |
 | `std::optional<T> field` | Nullable column. `std::nullopt` maps to SQL `NULL`. |
 | `Primary<T> field` | Declares an explicit primary key. Use at most one per record and supply its value when inserting. The field must be non-nullable and cannot be a foreign field. |
 | `Unique<T> field` | Enforces uniqueness on one column. For nullable SQLite columns, multiple rows can have `NULL`. |
@@ -69,6 +69,25 @@ be indexed or unique. They cannot declare a default.
 
 With no explicit primary field, `DaoRecord` adds an `std::optional<std::int64_t>`
 member named `id`. Leave it empty on insert so the database generates the key.
+### SQL types
+
+| C++ field | SQLite | PostgreSQL |
+|---|---|---|
+| Signed 8- or 16-bit integer | INTEGER | SMALLINT |
+| Signed 32-bit integer | INTEGER | INTEGER |
+| Signed 64-bit integer and generated IDs | INTEGER | BIGINT |
+| `float` | REAL | REAL |
+| `double` | REAL | DOUBLE PRECISION |
+| `bool` | INTEGER constrained to 0 or 1 | BOOLEAN |
+| `DaoDateTime` | DATETIME | TIMESTAMP(3) WITH TIME ZONE |
+| Strings and scoped enum labels | TEXT | TEXT |
+
+Narrow integer columns use range checks when the SQL type is wider.
+SQLite stores DATETIME values as UTC strings with millisecond precision.
+PostgreSQL stores instants and may return a local offset in raw SQL.
+DAO reads normalize both representations to UTC. Floating-point defaults
+must match the field type, for example `Default<float, 1.5f>`.
+
 The DAO manages `deleted_at` for soft deletion and maintains `created_at` and
 `updated_at` by default. To omit the creation and update timestamp columns, use
 `BaseDao<Task, void, DaoOptions{.timestamps = false}>`.
@@ -134,7 +153,7 @@ ALTER TABLE "social_posts" RENAME COLUMN "summary" TO "excerpt";
 ```
 
 Complete the generated drafts with explicit SQL for renames, new tables,
-constraints, backfills, and removals. Add or replace a declared `Indexed` index
+constraints, backfills, and removals with unresolved dependencies. Add or replace a declared `Indexed` index
 in the SQL migration.
 On SQLite, use the DAO index name `idx_<table-name-length>_<table>_<column>`.
 Ordinary multi-column unique indexes on managed tables must match a
@@ -144,6 +163,33 @@ End statements with semicolons and let the runner control the transaction. A SQL
 its SQLite variant. The script must preserve dependent objects and generated
 ID state. The runner verifies foreign keys and rejects rebuild batches that
 would disable cascading foreign-key actions.
+
+### Remove or rename a field
+
+Removing an ordinary required or nullable field generates a reviewed migration.
+For example, removing `new_field` from `TodoListFields` produces this SQLite file.
+
+```sql
+-- drakoforge:review
+-- WARNING: Dropping todo_lists.new_field permanently removes its data.
+ALTER TABLE "todo_lists" DROP COLUMN "new_field";
+```
+
+Review every statement before running `xmake run app_server migrate`.
+Startup leaves these changes pending until you approve them. The generator
+groups multiple drops, removes simple framework indexes first and accounts
+for managed timestamp triggers. SQLite tests the changes against a replay
+of the schema in memory. PostgreSQL inspects dependencies without changing
+the target during generation. Generated drops never use `CASCADE`.
+
+A draft marker blocks execution even with `--yes`. Keys, constraints,
+custom dependencies or a failed SQLite drop can require handwritten SQL.
+Use a reviewed `.sqlite.rebuild.sql` migration when the table must be
+reconstructed. If fields disappear and appear on the same table, check
+whether this was a rename. For a single pair the draft suggests a commented
+`RENAME COLUMN`. Verify the mapping and dependencies, complete the SQL,
+remove the draft markers and retain the review marker. The generator leaves
+pending drafts intact on subsequent runs.
 
 Run the commands from the app root using the normal database configuration.
 
@@ -208,6 +254,114 @@ fingerprints. Use the baseline release for first-time adoption of an
 existing PostgreSQL database. Applied migration files are immutable. Append a
 forward migration for further changes. For rolling deployments, add a
 replacement first and remove the old field after every older instance stops.
+
+### Migration history and recovery
+
+When a migration commits, the framework saves its files in the same transaction
+as the schema change and history entry. A failed migration rolls back all three.
+Pending files remain editable and have no recovery copy until applied.
+Adoption also saves the files covered by the adopted history.
+
+| Framework table | Contents |
+|---|---|
+| `_drakoforge_migrations` | Migration ID, disposition, recording time and combined SQL checksum |
+| `_drakoforge_migration_files` | Original filenames, migration IDs, exact file bytes, individual SHA-256 checksums and recording times |
+| `_drakoforge_schema` | Accepted table definitions, schema fingerprints and revision |
+| `_drakoforge_schema_changes` | Recorded changes to managed tables |
+
+For each SQL file, the runner concatenates the SHA-256 hex digests of its
+filename and contents. It hashes that string for a shared script, or hashes
+the concatenated SQLite and PostgreSQL results in that order for paired
+scripts. Both variants are saved even when only one executes. Baseline
+`.schema` files have independent checksums. Renames, whitespace edits and
+line-ending changes can all invalidate an applied migration. Add a new
+migration to change a deployed schema.
+
+| Database | Migration files | Startup with migrations enabled |
+|---|---|---|
+| Empty | Missing | Generate the configured backend's baseline in a development checkout |
+| Empty | Present | Apply the baseline and eligible pending changes |
+| Existing | Valid | Verify history and apply eligible pending changes |
+| Existing | Missing or edited applied files | Stop and investigate with `migrate status` and `migrate diff` |
+| Existing | Corrupt stored bytes | Stop and recover a verified backup |
+
+Deleting `.local` destroys the default local database and its recovery copies.
+With migration files present, the next startup creates a database from those
+files. It does not regenerate the baseline.
+
+### Recover migration files
+
+Run these commands from the project root with the intended database configured.
+A deployed executable can run the same subcommands directly. Recovery reads
+the database independently of local SQL parsing and the currently embedded
+migration list. It never applies SQL or rewrites migration history.
+
+**Missing directory or individual files.** Preview the recovery, then restore
+all missing files or select one migration ID or exact filename.
+
+```sh
+xmake run app_server migrate status
+xmake run app_server migrate restore --dry-run
+xmake run app_server migrate restore
+xmake run app_server migrate restore 00000000000000_baseline
+xmake run app_server migrate restore baseline.sqlite.schema
+```
+
+The baseline ID selects the stored SQL variants and fingerprint files.
+Recovery creates missing directories and preserves pending and unrelated
+files. Default restoration leaves modified files in place and reports a
+nonzero exit code if conflicts remain. Each file is published atomically.
+If a filesystem operation fails, fix the cause and rerun the command.
+
+**Edited applied SQL.** Inspect the differences first. Save intentional
+changes separately for a new forward migration. Force replacement only for
+files you have reviewed.
+
+```sh
+xmake run app_server migrate diff
+xmake run app_server migrate diff 00000000000000_baseline
+xmake run app_server migrate restore 00000000000000_baseline --force --dry-run
+xmake run app_server migrate restore 00000000000000_baseline --force
+```
+
+A diff exits nonzero when it finds differences. Forced replacement asks for
+confirmation. For reviewed noninteractive recovery, use `--force --yes`.
+Rebuild the executable after recovery to embed the restored sources.
+Run `xmake run app_server migrate status` again before deployment.
+
+**Production recovery.** Export into a separate writable directory when
+the deployment directory is read-only.
+
+```sh
+./app_server migrate restore --output ./recovered-migrations
+```
+
+Compare the export with the release in version control. Restore the verified
+files to the source checkout and rebuild. Use `migrate` for applying pending
+changes, `migrate adopt` for recording matching legacy SQLite history, and
+`migrate restore` for recovering source files.
+
+**Upgrading older databases.** With the original release files available,
+run `migrate` using a migration role. The first successful writable migration
+run backfills SQL files after verifying their combined checksums. Older
+databases lack original fingerprint file checksums. Independently verify
+those files against the trusted release before importing them explicitly.
+
+```sh
+xmake run app_server migrate trust-fingerprints --yes
+```
+
+A checksum cannot reconstruct missing bytes. If the database predates file
+storage and originals are missing, recover them from source control or the
+release artifact. If stored bytes fail verification, stop deployment and
+investigate against independent backups. Never edit checksums to bypass
+validation.
+
+Commit migration sources with their DAO changes. Review generated SQL before
+deployment, run migrations with an administrative role, and give the serving
+role read access to migration metadata for validation. Restrict access to
+stored SQL and diff output, which may contain data literals. Retain recovery
+logs and independent backups of the database and release sources.
 
 ## Writes and transactions
 

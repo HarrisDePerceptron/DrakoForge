@@ -11,7 +11,6 @@ struct TodoListFields {
 
     Indexed<RequiredForeign<UserRecord>> owner_id;
     std::string title;
-    std::optional<std::string> new_field;
 };
 using TodoList = DaoRecord<TodoListFields>;
 

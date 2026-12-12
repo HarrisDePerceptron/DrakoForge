@@ -22,13 +22,32 @@ std::vector<TableSchema> app_tables(const DatabaseBackendPtr& db) {
     return tables;
 }
 
-std::vector<TableSchema> before_new_field(std::vector<TableSchema> tables) {
-    auto& todos = *std::ranges::find(tables, std::string_view{"todo_lists"},
-                                     &TableSchema::name);
-    std::erase_if(todos.columns, [](const auto& column) {
-        return column.name == "new_field";
-    });
-    return tables;
+// Exercise adoption and migration editing against a routine baseline even
+// when the checked-in application has reviewed migrations pending.
+struct BaselineFixture {
+    std::map<std::string, std::string> sources;
+    std::vector<MigrationFile> files;
+    BaselineFixture() {
+        auto db = test_support::open_test_database(":memory:");
+        auto tables = app_tables(db);
+        for (bool postgres : {false, true}) {
+            TemporaryDirectory temp;
+            drogon::sync_wait(generate_local_sql_migrations(
+                temp.path(), {}, tables, postgres, db));
+            for (auto& item :
+                 std::filesystem::directory_iterator(temp.path())) {
+                std::ifstream input(item.path(), std::ios::binary);
+                sources[item.path().filename().string()] = {
+                    std::istreambuf_iterator<char>(input), {}};
+            }
+        }
+        for (auto& [name, contents] : sources)
+            files.push_back({name, contents});
+    }
+};
+std::span<const MigrationFile> fixture_files() {
+    static const BaselineFixture baseline;
+    return baseline.files;
 }
 
 bool uses_postgres(const DatabaseBackendPtr& db) {
@@ -59,11 +78,10 @@ TEST_CASE("SQL history preserves existing data when adopting the baseline",
           "[sql-migrations]") {
     const auto db = open_fixture_database();
     auto tables = app_tables(db);
-    drogon::sync_wait(prepare_database(db, before_new_field(tables), {},
-                                       MigrationMode::apply));
+    drogon::sync_wait(prepare_database(db, tables, {}, MigrationMode::apply));
     db->client()->execSqlSync("INSERT INTO users (username, password_hash) "
                               "VALUES ('existing', 'hash')");
-    auto batch = load_sql_migrations(app_migration_files(), uses_postgres(db));
+    auto batch = load_sql_migrations(fixture_files(), uses_postgres(db));
     REQUIRE(run(db, batch, tables, MigrationMode::apply).database);
     const auto rows = db->client()->execSqlSync(
         "SELECT disposition FROM _drakoforge_migrations ORDER BY id");
@@ -77,7 +95,7 @@ TEST_CASE("Local SQL generation emits and reuses a nullable-column migration",
           "[sql-migrations]") {
     const auto db = open_fixture_database();
     TemporaryDirectory directory;
-    const auto files = app_migration_files();
+    const auto files = fixture_files();
     for (const auto& file : files)
         std::ofstream(directory.path() / file.name) << file.contents;
     auto tables = app_tables(db);
@@ -109,7 +127,7 @@ TEST_CASE("Local SQL generation emits and reuses a nullable-column migration",
 TEST_CASE("Backend-specific files preserve paired checksums and require a "
           "matching variant",
           "[sql-migrations]") {
-    const auto embedded = app_migration_files();
+    const auto embedded = fixture_files();
     std::vector<MigrationFile> files(embedded.begin(), embedded.end());
     const MigrationFile sqlite{"99999999999999_backend.sqlite.sql",
                                "SELECT 1;"};
@@ -146,7 +164,7 @@ TEST_CASE(
     "Reviewed SQL requires confirmation and rejects edits to applied files",
     "[sql-migrations]") {
     const auto db = open_fixture_database();
-    const auto embedded = app_migration_files();
+    const auto embedded = fixture_files();
     std::vector<MigrationFile> files(embedded.begin(), embedded.end());
     const auto name = next_file(embedded, "seed_reference.sql");
     files.push_back({name, "INSERT INTO users (username, password_hash) VALUES "
@@ -173,7 +191,7 @@ TEST_CASE(
 TEST_CASE("A failing reviewed SQL batch rolls back statements and history",
           "[sql-migrations]") {
     const auto db = open_fixture_database();
-    const auto embedded = app_migration_files();
+    const auto embedded = fixture_files();
     std::vector<MigrationFile> files(embedded.begin(), embedded.end());
     const auto name = next_file(embedded, "failed.sql");
     files.push_back({name, "INSERT INTO users (username, password_hash) VALUES "
@@ -189,12 +207,14 @@ TEST_CASE("A failing reviewed SQL batch rolls back statements and history",
     CHECK_THROWS(
         db->client()->execSqlSync("SELECT id FROM _drakoforge_migrations"));
     CHECK_THROWS(db->client()->execSqlSync("SELECT id FROM users"));
+    CHECK_THROWS(db->client()->execSqlSync(
+        "SELECT filename FROM _drakoforge_migration_files"));
 }
 
 TEST_CASE("SQL history replays an optional addition before a later rename",
           "[sql-migrations]") {
     const auto db = open_fixture_database();
-    const auto embedded = app_migration_files();
+    const auto embedded = fixture_files();
     std::vector<MigrationFile> files(embedded.begin(), embedded.end());
     const auto add = next_file(embedded, "add_summary.sql");
     const auto rename = next_file(embedded, "rename_summary.sql", 2);
@@ -223,7 +243,7 @@ TEST_CASE("SQL history replays an optional addition before a later rename",
 TEST_CASE("A reviewed SQLite rebuild SQL script keeps child rows valid",
           "[sql-migrations]") {
     const auto db = test_support::open_test_database(":memory:");
-    const auto embedded = app_migration_files();
+    const auto embedded = fixture_files();
     std::vector<MigrationFile> files(embedded.begin(), embedded.end());
     const auto sqlite = next_file(embedded, "copy_parent.sqlite.rebuild.sql");
     const auto pg = next_file(embedded, "copy_parent.postgres.sql");
@@ -272,6 +292,16 @@ TEST_CASE("An empty checkout generates a complete SQL baseline once",
     CHECK(std::filesystem::exists(source / "baseline.postgres.schema") ==
           postgres);
     REQUIRE(run(db, batch, tables, MigrationMode::apply).database);
+    const auto stored = db->client()->execSqlSync(
+        "SELECT filename,checksum FROM _drakoforge_migration_files");
+    REQUIRE(stored.size() == 2);
+    for (const auto& row : stored) {
+        std::ifstream input(source / row[0].as<std::string>(),
+                            std::ios::binary);
+        REQUIRE(input.good());
+        const std::string bytes(std::istreambuf_iterator<char>(input), {});
+        CHECK(migration_checksum(bytes) == row[1].as<std::string>());
+    }
     auto repeated = drogon::sync_wait(
         generate_local_sql_migrations(source, {}, tables, postgres, db));
     REQUIRE(repeated.migrations.size() == 1);
@@ -309,14 +339,12 @@ TEST_CASE(
     "[sql-migrations]") {
     const auto db = test_support::open_test_database(":memory:");
     const auto tables = app_tables(db);
-    drogon::sync_wait(prepare_database(db, before_new_field(tables), {},
-                                       MigrationMode::apply));
     drogon::sync_wait(prepare_database(db, tables, {}, MigrationMode::apply));
     db->client()->execSqlSync("INSERT INTO users (username, password_hash) "
                               "VALUES ('existing', 'hash')");
-    db->client()->execSqlSync("INSERT INTO todo_lists (owner_id, title, "
-                              "new_field) VALUES (1, 'mine', 'keep')");
-    auto batch = load_sql_migrations(app_migration_files(), false);
+    db->client()->execSqlSync(
+        "INSERT INTO todo_lists (owner_id, title) VALUES (1, 'keep')");
+    auto batch = load_sql_migrations(fixture_files(), false);
     drogon::sync_wait(reconcile_local_sql_history(batch, tables));
     SECTION("Matching legacy schema") {
         REQUIRE(run(db, batch, tables, MigrationMode::apply).database);
@@ -338,6 +366,6 @@ TEST_CASE(
                   .empty());
     }
     CHECK(db->client()
-              ->execSqlSync("SELECT new_field FROM todo_lists")[0][0]
+              ->execSqlSync("SELECT title FROM todo_lists")[0][0]
               .as<std::string>() == "keep");
 }

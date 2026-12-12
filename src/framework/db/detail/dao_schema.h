@@ -47,11 +47,21 @@ BaseDao<Record, Derived, options>::BaseDao(DatabaseBackendPtr database)
         const auto column = detail::quote_identifier(field.name);
         if (!projection.empty())
             projection += ", ";
-        projection += column;
+        // Drogon's SQLite REAL decoder rounds to six decimal places.
+        // Return round-trip text while keeping SQL NULL intact.
+        auto expression = column;
+        if ((field.type == ColumnType::float32 ||
+             field.type == ColumnType::float64) &&
+            database_->client()->type() == drogon::orm::ClientType::Sqlite3) {
+            expression = "CASE WHEN " + column +
+                         " IS NOT NULL THEN printf('%!.17g', " + column +
+                         ") END AS " + column;
+        }
+        projection += expression;
         if (field.nullable)
-            optional_columns_.push_back(field.name);
+            optional_columns_.emplace_back(field.name, expression);
         else
-            append_column(required_projection_, column);
+            append_column(required_projection_, expression);
         if (field.timestamp || field.name == "deleted_at")
             continue;
 
@@ -163,7 +173,7 @@ auto BaseDao<Record, Derived, options>::build_schema(
     (add_field<index>(), ...);
     if constexpr (Record::generated_id) {
         schema_.push_back(
-            {"id", ColumnType::integer, false, true, false, false, {}, true});
+            {"id", ColumnType::int64, false, true, false, false, {}, true});
     }
     schema_.push_back(
         {"deleted_at", ColumnType::datetime, true, false, false, false, {}});

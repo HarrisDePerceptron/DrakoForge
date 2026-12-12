@@ -1,3 +1,5 @@
+#include "migration_files.h"
+#include "sql_types.h"
 #include "sql_migrations.h"
 #include "sql_literal.h"
 
@@ -10,6 +12,7 @@
 #include <map>
 #include <print>
 #include <regex>
+#include <ranges>
 #include <sstream>
 #include <stdexcept>
 
@@ -170,12 +173,20 @@ std::vector<std::string> statements(std::string_view sql, bool postgres) {
 }
 
 bool automatic_statement(const std::string& sql, bool postgres) {
-    static const std::regex sqlite(
-        R"sql(ALTER TABLE "[a-zA-Z_][a-zA-Z_0-9]*" ADD COLUMN "[a-zA-Z_][a-zA-Z_0-9]*" (TEXT|INTEGER|REAL))sql");
-    static const std::regex pg(
-        R"sql(ALTER TABLE "[a-zA-Z_][a-zA-Z_0-9]*" ADD COLUMN "[a-zA-Z_][a-zA-Z_0-9]*" (TEXT|BIGINT|BOOLEAN|DOUBLE PRECISION))sql");
-    return std::regex_match(sql, postgres ? pg : sqlite) &&
-           !sql.contains("\"_drakoforge_");
+    static const std::regex addition(
+        R"sql(ALTER TABLE "[a-zA-Z_][a-zA-Z_0-9]*" ADD COLUMN ("[a-zA-Z_][a-zA-Z_0-9]*") (.+))sql");
+    std::smatch match;
+    if (sql.contains("\"_drakoforge_") ||
+        !std::regex_match(sql, match, addition))
+        return false;
+    const auto name = match[1].str();
+    const auto definition = match[2].str();
+    for (auto type : magic_enum::enum_values<ColumnType>()) {
+        if (definition == std::string(detail::sql_type(type, postgres)) +
+                              detail::scalar_check(type, name, postgres))
+            return true;
+    }
+    return false;
 }
 
 bool baseline_statement(std::string_view sql) {
@@ -259,21 +270,6 @@ class DirectoryLock {
     int descriptor_;
 };
 
-std::string_view sql_type(ColumnType type, bool postgres) {
-    switch (type) {
-    case ColumnType::text:
-    case ColumnType::datetime:
-        return "TEXT";
-    case ColumnType::integer:
-        return postgres ? "BIGINT" : "INTEGER";
-    case ColumnType::boolean:
-        return postgres ? "BOOLEAN" : "INTEGER";
-    case ColumnType::real:
-        return postgres ? "DOUBLE PRECISION" : "REAL";
-    }
-    throw std::invalid_argument("invalid SQL type");
-}
-
 bool plain_column(const DatabaseColumn& column) {
     return !column.unique && !column.primary && !column.indexed &&
            !column.foreign_key && !column.timestamp && !column.generated &&
@@ -287,7 +283,7 @@ bool supported_default(const ColumnDefault& value) {
             return static_cast<char>(std::tolower(c));
         });
         return !text->contains('\0') &&
-               !lower.contains("_drakoforge_migrations") &&
+               !lower.contains("_drakoforge_migration") &&
                !lower.contains("_drakoforge_schema");
     }
     if (const auto* number = std::get_if<double>(&value))
@@ -299,7 +295,9 @@ std::string add_column(std::string_view table, const DatabaseColumn& column,
                        bool postgres) {
     return "ALTER TABLE " + quote_identifier(table) + " ADD COLUMN " +
            quote_identifier(column.name) + " " +
-           std::string(sql_type(column.type, postgres));
+           std::string(detail::sql_type(column.type, postgres)) +
+           detail::scalar_check(column.type, quote_identifier(column.name),
+                                postgres);
 }
 
 std::string add_required_with_default(std::string sql,
@@ -371,7 +369,7 @@ void generate_column(GeneratedSql& sql, std::string_view table,
             sql.body +=
                 "-- Rebuild " + quote_identifier(table) + " with " +
                 quote_identifier(column.name) + " " +
-                std::string(sql_type(column.type, false)) +
+                std::string(detail::sql_type(column.type, false)) +
                 " NOT NULL.\n"
                 "-- Fill the new column while copying the rows. Preserve "
                 "keys, indexes, triggers, and generated ID state.\n";
@@ -380,6 +378,183 @@ void generate_column(GeneratedSql& sql, std::string_view table,
         sql.draft_notes.push_back("new field " + field +
                                   ": write its column and default");
     }
+}
+
+// PostgreSQL generation is read-only. Reconstruct the old column for
+// validation so a simultaneous change to another field still blocks review.
+drogon::Task<std::string> postgres_drop(const DaoTransaction& tx,
+                                        TableSchema& prior,
+                                        const std::string& name,
+                                        std::size_t position) {
+    const auto rows = co_await execute_on(
+        tx.client(),
+        "SELECT upper(format_type(a.atttypid,a.atttypmod)), NOT a.attnotnull,"
+        " a.atthasdef OR a.attidentity<>'' OR a.attgenerated<>'', "
+        " coalesce(i.relname,''), "
+        " CASE WHEN d.objid IS NULL THEN true "
+        " WHEN t.tgname='_drakoforge_timestamps' AND t.tgrelid=a.attrelid THEN "
+        "true "
+        " ELSE coalesce(ix.indrelid=a.attrelid AND NOT ix.indisunique AND "
+        "ix.indnatts=1 "
+        " AND ix.indkey[0]=a.attnum AND ix.indpred IS NULL AND ix.indexprs IS "
+        "NULL "
+        " AND i.relname=$3,false) END "
+        "FROM pg_attribute a LEFT JOIN pg_depend d ON "
+        "d.refclassid='pg_class'::regclass "
+        "AND d.refobjid=a.attrelid AND d.refobjsubid=a.attnum "
+        "LEFT JOIN pg_trigger t ON d.classid='pg_trigger'::regclass AND "
+        "t.oid=d.objid "
+        "LEFT JOIN pg_class i ON d.classid='pg_class'::regclass AND "
+        "i.oid=d.objid "
+        "LEFT JOIN pg_index ix ON ix.indexrelid=i.oid "
+        "WHERE a.attrelid=to_regclass(quote_ident($1)) AND a.attname=$2 AND "
+        "NOT a.attisdropped",
+        prior.name, name, prior.name + "_" + name + "_idx");
+    if (rows.empty() || rows[0][2].as<bool>())
+        throw std::runtime_error("default or generated column");
+    const auto type = rows[0][0].as<std::string>();
+    const auto types = magic_enum::enum_values<ColumnType>();
+    auto match = std::ranges::find_if(types, [&](ColumnType candidate) {
+        return candidate != ColumnType::int8 &&
+               detail::sql_type(candidate, true) == type;
+    });
+    if (match == types.end())
+        throw std::runtime_error("unsupported column type");
+    std::string index;
+    for (const auto& row : rows) {
+        if (!row[4].as<bool>())
+            throw std::runtime_error(
+                "dependent constraint, index or database object");
+        if (!row[3].as<std::string>().empty())
+            index = row[3].as<std::string>();
+    }
+    prior.columns.insert(prior.columns.begin() + position,
+                         DatabaseColumn{name,
+                                        *match,
+                                        rows[0][1].as<bool>(),
+                                        false,
+                                        false,
+                                        !index.empty(),
+                                        {}});
+    co_return index;
+}
+
+drogon::Task<std::string> sqlite_drop(const DaoTransaction& tx,
+                                      const std::string& table,
+                                      const std::string& name) {
+    const auto columns = co_await execute_on(
+        tx.client(),
+        "SELECT x.type,[notnull],pk,hidden,dflt_value,sql FROM "
+        "pragma_table_xinfo(?) x "
+        "JOIN sqlite_schema s ON s.name=? AND s.type='table' WHERE x.name=?",
+        table, table, name);
+    const auto row = columns[0];
+    if (row[2].as<int>() || row[3].as<int>() || !row[4].isNull())
+        throw std::runtime_error("primary key, generated column or default");
+    const auto declaration = quote_identifier(name) + " " +
+                             row[0].as<std::string>() +
+                             (row[1].as<int>() ? " NOT NULL" : "");
+    const auto definition = row[5].as<std::string>();
+    if (!definition.contains(declaration + ",") &&
+        !definition.contains(declaration + ")"))
+        throw std::runtime_error(
+            "constraint, foreign key or custom column definition");
+    const auto indexes =
+        co_await execute_on(tx.client(),
+                            "SELECT i.name,i.[unique],i.partial,(SELECT "
+                            "count(*) FROM pragma_index_info(i.name)) "
+                            "FROM pragma_index_list(?) i JOIN "
+                            "pragma_index_info(i.name) c WHERE c.name=?",
+                            table, name);
+    std::string index;
+    for (const auto& item : indexes) {
+        index = item[0].as<std::string>();
+        if (index != "idx_" + std::to_string(table.size()) + "_" + table + "_" +
+                         name ||
+            item[1].as<int>() || item[2].as<int>() || item[3].as<int>() != 1)
+            throw std::runtime_error("dependent index " + index);
+    }
+    const auto refs = co_await execute_on(
+        tx.client(),
+        "SELECT s.name FROM sqlite_schema s JOIN "
+        "pragma_foreign_key_list(s.name) f "
+        "WHERE s.type='table' AND f.[table]=? AND f.[to]=? LIMIT 1",
+        table, name);
+    if (!refs.empty())
+        throw std::runtime_error("referenced by " +
+                                 refs[0][0].as<std::string>());
+    co_return index;
+}
+
+drogon::Task<> generate_drops(GeneratedSql& sql, const DaoTransaction& tx,
+                              const DatabaseBackendPtr& database,
+                              const TableSchema& table,
+                              const std::vector<std::string>& physical,
+                              bool postgres) {
+    auto prior = table;
+    const auto target = quote_identifier(table.name);
+    const bool timestamps =
+        std::ranges::any_of(table.columns, &DatabaseColumn::timestamp);
+    std::string body;
+    if (postgres && timestamps)
+        body = "DROP TRIGGER _drakoforge_timestamps ON " + target + ";\n";
+    std::string context;
+    try {
+        for (std::size_t i = 0; i < physical.size(); ++i) {
+            const auto& name = physical[i];
+            if (std::ranges::find(table.columns, name, &DatabaseColumn::name) !=
+                table.columns.end())
+                continue;
+            context = "removed column " + name + " from " + table.name;
+            if (name == "created_at" || name == "updated_at" ||
+                name == "deleted_at" || name == "id" ||
+                name.find_first_of("\r\n") != std::string::npos)
+                throw std::runtime_error(
+                    "managed field or key requires explicit migration");
+            std::string index;
+            if (postgres)
+                index = co_await postgres_drop(tx, prior, name, i);
+            else
+                index = co_await sqlite_drop(tx, table.name, name);
+            body += "-- WARNING: Dropping " + table.name + "." + name +
+                    " permanently removes its data.\n";
+            if (!index.empty()) {
+                auto drop = "DROP INDEX " + quote_identifier(index);
+                body += drop + ";\n";
+                if (!postgres)
+                    co_await execute_on(tx.client(), drop);
+            }
+            auto drop = "ALTER TABLE " + target + " DROP COLUMN " +
+                        quote_identifier(name);
+            body += drop + ";\n";
+            if (!postgres)
+                co_await execute_on(tx.client(), drop);
+        }
+        co_await database->reconcile_table(tx, prior,
+                                           postgres ? SchemaMode::validate
+                                                    : SchemaMode::finish_sql);
+    } catch (const std::exception& error) {
+        sql.draft_notes.push_back(
+            context + ": " + error.what() +
+            "; review dependencies and supply explicit SQL");
+        co_return;
+    }
+    if (postgres && timestamps) {
+        std::string fields;
+        for (const auto& column : table.columns) {
+            if (column.timestamp)
+                continue;
+            if (!fields.empty())
+                fields += ", ";
+            fields += quote_identifier(column.name);
+        }
+        body += "CREATE TRIGGER _drakoforge_timestamps BEFORE INSERT OR UPDATE "
+                "OF " +
+                fields + " ON " + target + " FOR EACH ROW EXECUTE FUNCTION " +
+                quote_identifier("_drakoforge_ts_" + table.name) + "();\n";
+    }
+    sql.review = true;
+    sql.body += body;
 }
 
 drogon::Task<GeneratedSql>
@@ -418,13 +593,50 @@ detect_changes(const DatabaseBackendPtr& database,
                         ? "SELECT attname FROM pg_attribute WHERE attrelid = "
                           "to_regclass(quote_ident(current_schema()) || '.' || "
                           "quote_ident($1)) "
-                          "AND attnum > 0 AND NOT attisdropped"
-                        : "SELECT name FROM pragma_table_xinfo(?)",
+                          "AND attnum > 0 AND NOT attisdropped ORDER BY attnum"
+                        : "SELECT name FROM pragma_table_xinfo(?) ORDER BY cid",
                     table.name);
                 if (rows.empty()) {
                     sql.draft_notes.push_back("new table " + table.name +
                                               ": decide whether to create it "
                                               "or rename an existing table");
+                    continue;
+                }
+                std::vector<std::string> physical, removed, added;
+                for (const auto& row : rows) {
+                    const auto name = row[0].as<std::string>();
+                    physical.push_back(name);
+                    if (std::ranges::find(table.columns, name,
+                                          &DatabaseColumn::name) ==
+                        table.columns.end())
+                        removed.push_back(name);
+                }
+                if (!removed.empty()) {
+                    for (const auto& column : table.columns)
+                        if (std::ranges::find(physical, column.name) ==
+                            physical.end())
+                            added.push_back(column.name);
+                    if (added.empty()) {
+                        co_await generate_drops(sql, tx, database, table,
+                                                physical, postgres);
+                    } else {
+                        sql.draft_notes.push_back(
+                            "Possible rename in " + table.name + ": removed " +
+                            std::string(std::from_range,
+                                        removed | std::views::join_with(
+                                                      std::string(", "))) +
+                            ", added " +
+                            std::string(std::from_range,
+                                        added | std::views::join_with(
+                                                    std::string(", "))));
+                        if (removed.size() == 1 && added.size() == 1)
+                            sql.body += "-- ALTER TABLE " +
+                                        quote_identifier(table.name) +
+                                        " RENAME COLUMN " +
+                                        quote_identifier(removed.front()) +
+                                        " TO " +
+                                        quote_identifier(added.front()) + ";\n";
+                    }
                     continue;
                 }
                 auto existing = table;
@@ -509,7 +721,8 @@ drogon::Task<> require_empty_database(const DatabaseBackendPtr& db) {
     if (!empty)
         throw std::runtime_error(
             "SQL migration baseline is missing for an existing database. "
-            "Restore its migration files before starting the app.");
+            "Run app_server migrate restore or restore its migration files "
+            "before starting the app.");
 }
 
 drogon::Task<std::vector<std::pair<std::string, std::string>>>
@@ -610,16 +823,12 @@ SqlMigrationBatch load_sql_migrations(std::span<const MigrationFile> files,
             id == baseline_id &&
             std::ranges::all_of(sqlite, baseline_statement) &&
             std::ranges::all_of(pg, baseline_statement);
-        const auto fingerprint = [](const std::optional<MigrationFile>& file) {
-            if (!file)
-                return std::string{};
-            return migration_checksum(file->name) +
-                   migration_checksum(file->contents);
-        };
-        auto checksum = migration_checksum(
-            scripts.common
-                ? fingerprint(scripts.common)
-                : fingerprint(scripts.sqlite) + fingerprint(scripts.postgres));
+        auto& artifacts = batch.policy.artifacts[id];
+        for (const auto& file :
+             {scripts.common, scripts.sqlite, scripts.postgres})
+            if (file)
+                artifacts.emplace(file->name, file->contents);
+        auto checksum = detail::sql_checksum(artifacts);
         batch.migrations.push_back(
             {id,
              [script = postgres ? std::move(pg) : std::move(sqlite),
@@ -630,7 +839,7 @@ SqlMigrationBatch load_sql_migrations(std::span<const MigrationFile> files,
                          lowered, lowered.begin(), [](unsigned char c) {
                              return static_cast<char>(std::tolower(c));
                          });
-                     if (lowered.contains("_drakoforge_migrations") ||
+                     if (lowered.contains("_drakoforge_migration") ||
                          lowered.contains("_drakoforge_schema"))
                          throw std::runtime_error("migration SQL references "
                                                   "reserved history tables");
@@ -653,6 +862,15 @@ SqlMigrationBatch load_sql_migrations(std::span<const MigrationFile> files,
     const auto baseline = std::ranges::find(files, name, &MigrationFile::name);
     if (baseline == files.end())
         throw std::runtime_error("missing SQL baseline fingerprints");
+    for (const auto& file : files) {
+        if (file.name == "baseline.sqlite.schema" ||
+            file.name == "baseline.postgres.schema") {
+            if (!batch.policy.artifacts.at(std::string(baseline_id))
+                     .emplace(file.name, file.contents)
+                     .second)
+                throw std::runtime_error("duplicate baseline fingerprint file");
+        }
+    }
     auto metadata = baseline->contents;
     constexpr std::string_view logical_header = "records-v1\n";
     if (metadata.starts_with(logical_header)) {
@@ -695,7 +913,8 @@ generate_local_sql_migrations(const std::filesystem::path& directory,
         const auto match = source.find(std::string(file.name));
         if (match == source.end() || match->second != file.contents)
             throw std::runtime_error(
-                "migration sources differ from the built app; rebuild the app");
+                "migration sources differ from the built app; run migrate diff "
+                "or rebuild the app");
     }
     if (files.empty()) {
         if (!target)
