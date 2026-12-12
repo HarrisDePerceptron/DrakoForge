@@ -108,6 +108,11 @@ set_showmenu(true)
 set_description("Enable AddressSanitizer and UndefinedBehaviorSanitizer for project targets")
 option_end()
 
+option("apidocs")
+set_default(true)
+set_showmenu(true)
+option_end()
+
 option("docs")
 set_default(true)
 set_showmenu(true)
@@ -171,7 +176,41 @@ set_kind("static")
 add_deps("format_cpp")
 add_options("app_namespace")
 add_defines("APP_NAMESPACE=$(app_namespace)", { public = true })
+if is_mode("debug") then
+	add_defines("DRAKOFORGE_DEBUG", { public = true })
+end
 add_files("src/framework/**.cpp")
+on_load(function(target)
+	target:add("includedirs", path.join(target:autogendir(), "scalar"))
+end)
+before_prepare(function(target)
+	import("core.project.depend")
+
+	local input = path.join(os.projectdir(), "src/framework/http/vendor/scalar/standalone.js")
+	local output = path.join(target:autogendir(), "scalar", "scalar_bundle.inc")
+	depend.on_changed(function()
+		local source = io.readfile(input, {encoding = "binary"})
+		local literals = {}
+		for offset = 1, #source, 2048 do
+			local chunk = source:sub(offset, offset + 2047)
+			local escaped = chunk:gsub('.', function(byte)
+				if byte == '"' or byte == '\\' then
+					return '\\' .. byte
+				elseif byte == "?" or byte:byte() < 32 or byte:byte() > 126 then
+					return ("\\%03o"):format(byte:byte())
+				end
+				return byte
+			end)
+			literals[#literals + 1] = '"' .. escaped .. '"'
+		end
+		os.mkdir(path.directory(output))
+		io.writefile(output, table.concat(literals, "\n"), {encoding = "binary"})
+	end, {
+		files = {input, path.join(os.projectdir(), "xmake.lua")},
+		dependfile = output .. ".d",
+		changed = not os.isfile(output),
+	})
+end)
 if has_config("postgresql") then
 	add_defines("DRAKOFORGE_POSTGRESQL", {public = true})
 end
@@ -190,6 +229,9 @@ add_files("src/app/**.cpp")
 add_deps("drakoforge_core", { public = true })
 add_deps("format_cpp")
 add_rules("drakoforge.embed_migrations", {directory = "src/app/migrations"})
+if has_config("apidocs") then
+	add_defines("APP_INCLUDE_APIDOCS", { public = true })
+end
 if has_config("docs") then
 	add_defines("APP_INCLUDE_DOCS", { public = true })
 	on_load(function(target)

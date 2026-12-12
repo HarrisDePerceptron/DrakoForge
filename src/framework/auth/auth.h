@@ -55,6 +55,8 @@ class AuthPolicyMiddleware final
 template <auto... roles>
     requires(RoleEnum<decltype(roles)> && ...)
 struct Auth {
+    static constexpr std::array<std::string_view, sizeof...(roles)> api_roles{
+        magic_enum::enum_name(roles)...};
     static_assert((!magic_enum::enum_name(roles).empty() && ...),
                   "Unknown role enum value");
 

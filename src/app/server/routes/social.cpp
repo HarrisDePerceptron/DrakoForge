@@ -45,17 +45,12 @@ std::string normalize_text(std::string_view text, std::size_t limit,
     return std::string(text);
 }
 
-std::string read_text(const HttpRequest& request, std::size_t limit) {
-    SocialTextBody payload;
-    const auto body = request.body();
-    if (request.contentType() != CT_APPLICATION_JSON || body.size() > 8192 ||
-        glz::validate_json(body) ||
-        glz::read<glz::opts{.error_on_missing_keys = true}>(payload, body)) {
-        throw RequestValidationError("Send a JSON text field.");
-    }
-    return normalize_text(payload.text, limit);
-}
-
+struct SearchQuery {
+    std::optional<std::string> q;
+};
+struct CursorQuery {
+    std::optional<std::string> before_id, before_time;
+};
 HttpResponsePtr missing_post(const HttpRequest& request) {
     return api_error(request, k404NotFound, "NOT_FOUND",
                      "That post could not be found.");
@@ -108,20 +103,22 @@ Task<HttpResponsePtr> login_page(const std::string& public_url_prefix,
     co_return render_page("AppViews::social_login", public_url_prefix);
 }
 
-Task<HttpResponsePtr> search(std::shared_ptr<const UserService> users,
-                             std::shared_ptr<const SocialService> social,
-                             HttpRequestPtr request) {
+Task<APP_NAMESPACE::Result<SearchResults>>
+search(std::shared_ptr<const UserService> users,
+       std::shared_ptr<const SocialService> social, HttpRequestPtr request,
+       Query<SearchQuery> query) {
     const auto viewer = co_await users->find_id(get_current_username(*request));
     if (!viewer)
         co_return unauthorized(*request);
     auto matches = co_await social->search(
-        normalize_text(request->getParameter("q"), 128, true), *users);
+        normalize_text(query.value.q.value_or(""), 128, true), *users);
     co_return no_store(api_ok(*request, std::move(matches)));
 }
 
-Task<HttpResponsePtr> view_post(std::shared_ptr<const UserService> users,
-                                std::shared_ptr<const SocialService> social,
-                                HttpRequestPtr request, std::string id) {
+Task<APP_NAMESPACE::Result<PostView>>
+view_post(std::shared_ptr<const UserService> users,
+          std::shared_ptr<const SocialService> social, HttpRequestPtr request,
+          std::string id) {
     const auto viewer = co_await users->find_id(get_current_username(*request));
     if (!viewer)
         co_return unauthorized(*request);
@@ -131,7 +128,7 @@ Task<HttpResponsePtr> view_post(std::shared_ptr<const UserService> users,
     co_return no_store(api_ok(*request, std::move(*post)));
 }
 
-Task<HttpResponsePtr>
+Task<APP_NAMESPACE::Result<PagedResult<PostView>>>
 list_user_posts(std::shared_ptr<const UserService> users,
                 std::shared_ptr<const SocialService> social,
                 HttpRequestPtr request, std::string id) {
@@ -147,9 +144,10 @@ list_user_posts(std::shared_ptr<const UserService> users,
     co_return no_store_on_success(api_ok(*request, std::move(*profile)));
 }
 
-Task<HttpResponsePtr> list_posts(std::shared_ptr<const UserService> users,
-                                 std::shared_ptr<const SocialService> social,
-                                 HttpRequestPtr request) {
+Task<APP_NAMESPACE::Result<PagedResult<PostView>>>
+list_posts(std::shared_ptr<const UserService> users,
+           std::shared_ptr<const SocialService> social,
+           HttpRequestPtr request) {
     const auto user = co_await users->find_id(get_current_username(*request));
     if (!user)
         co_return unauthorized(*request);
@@ -157,21 +155,24 @@ Task<HttpResponsePtr> list_posts(std::shared_ptr<const UserService> users,
     co_return no_store_on_success(api_ok(*request, std::move(posts)));
 }
 
-Task<HttpResponsePtr> create_post(std::shared_ptr<const UserService> users,
-                                  std::shared_ptr<const SocialService> social,
-                                  HttpRequestPtr request) {
+Task<APP_NAMESPACE::Result<PostView, 201>>
+create_post(std::shared_ptr<const UserService> users,
+            std::shared_ptr<const SocialService> social, HttpRequestPtr request,
+            Body<SocialTextBody, 8192, "Send a JSON text field."> body) {
     const auto username = get_current_username(*request);
     const auto user = co_await users->find_id(username);
     if (!user)
         co_return unauthorized(*request);
-    auto post =
-        co_await social->post(*user, username, read_text(*request, 280));
+    auto post = co_await social->post(*user, username,
+                                      normalize_text(body.value.text, 280));
     co_return no_store(api_ok(*request, std::move(post), k201Created));
 }
 
-Task<HttpResponsePtr> list_comments(std::shared_ptr<const UserService> users,
-                                    std::shared_ptr<const SocialService> social,
-                                    HttpRequestPtr request, std::string id) {
+Task<APP_NAMESPACE::Result<PagedResult<CommentView>>>
+list_comments(std::shared_ptr<const UserService> users,
+              std::shared_ptr<const SocialService> social,
+              HttpRequestPtr request, Query<CursorQuery> query,
+              std::string id) {
     const auto user = co_await users->find_id(get_current_username(*request));
     if (!user)
         co_return unauthorized(*request);
@@ -180,8 +181,8 @@ Task<HttpResponsePtr> list_comments(std::shared_ptr<const UserService> users,
     std::optional<PagedResult<CommentView>> comments;
     if (parameters.contains("before_id") ||
         parameters.contains("before_time")) {
-        const auto& time = request->getParameter("before_time");
-        const auto& before_id = request->getParameter("before_id");
+        const auto& time = query.value.before_time.value_or("");
+        const auto& before_id = query.value.before_id.value_or("");
         if (time.empty() || before_id.empty() || parameters.contains("page")) {
             throw RequestValidationError(
                 "Send before_time and before_id together without page.");
@@ -196,26 +197,28 @@ Task<HttpResponsePtr> list_comments(std::shared_ptr<const UserService> users,
     co_return no_store_on_success(api_ok(*request, std::move(*comments)));
 }
 
-Task<HttpResponsePtr>
+Task<APP_NAMESPACE::Result<CommentView, 201>>
 create_comment(std::shared_ptr<const UserService> users,
                std::shared_ptr<const SocialService> social,
-               HttpRequestPtr request, std::string id) {
+               HttpRequestPtr request,
+               Body<SocialTextBody, 8192, "Send a JSON text field."> body,
+               std::string id) {
     const auto username = get_current_username(*request);
     const auto user = co_await users->find_id(username);
     if (!user)
         co_return unauthorized(*request);
     const auto post = positive_integer(id);
-    auto comment = co_await social->comment(post, *user, username,
-                                            read_text(*request, 500));
+    auto comment = co_await social->comment(
+        post, *user, username, normalize_text(body.value.text, 500));
     if (!comment)
         co_return missing_post(*request);
     co_return no_store(api_ok(*request, std::move(*comment), k201Created));
 }
 
-Task<HttpResponsePtr> set_like(std::shared_ptr<const UserService> users,
-                               std::shared_ptr<const SocialService> social,
-                               HttpRequestPtr request, std::string id,
-                               bool liked) {
+Task<APP_NAMESPACE::Result<LikeView>>
+set_like(std::shared_ptr<const UserService> users,
+         std::shared_ptr<const SocialService> social, HttpRequestPtr request,
+         std::string id, bool liked) {
     const auto user = co_await users->find_id(get_current_username(*request));
     if (!user)
         co_return unauthorized(*request);
@@ -225,16 +228,18 @@ Task<HttpResponsePtr> set_like(std::shared_ptr<const UserService> users,
     co_return no_store(api_ok(*request, *like));
 }
 
-Task<HttpResponsePtr> like_post(std::shared_ptr<const UserService> users,
-                                std::shared_ptr<const SocialService> social,
-                                HttpRequestPtr request, std::string id) {
+Task<APP_NAMESPACE::Result<LikeView>>
+like_post(std::shared_ptr<const UserService> users,
+          std::shared_ptr<const SocialService> social, HttpRequestPtr request,
+          std::string id) {
     return set_like(std::move(users), std::move(social), std::move(request),
                     std::move(id), true);
 }
 
-Task<HttpResponsePtr> unlike_post(std::shared_ptr<const UserService> users,
-                                  std::shared_ptr<const SocialService> social,
-                                  HttpRequestPtr request, std::string id) {
+Task<APP_NAMESPACE::Result<LikeView>>
+unlike_post(std::shared_ptr<const UserService> users,
+            std::shared_ptr<const SocialService> social, HttpRequestPtr request,
+            std::string id) {
     return set_like(std::move(users), std::move(social), std::move(request),
                     std::move(id), false);
 }
@@ -262,6 +267,7 @@ void register_social_routes(ServerRuntime& runtime,
         .with(users, social)
         .get<"/search">(Auth(), search)
         .get<"/users/{1}/posts">(Auth(), list_user_posts)
+        .document(ApiDoc("List user posts").error(404, "Resource not found"))
         .build();
 
     runtime.routes<"/api/posts">()
@@ -269,10 +275,18 @@ void register_social_routes(ServerRuntime& runtime,
         .get<"">(Auth(), list_posts)
         .post<"">(Auth(), create_post)
         .get<"/{1}">(Auth(), view_post)
+        .document(ApiDoc("View post").error(404, "Resource not found"))
         .get<"/{1}/comments">(Auth(), list_comments)
+        .document(ApiDoc("List comments")
+                      .description("Send before_time and before_id together "
+                                   "without page for older comments.")
+                      .error(404, "Resource not found"))
         .post<"/{1}/comments">(Auth(), create_comment)
+        .document(ApiDoc("Add comment").error(404, "Resource not found"))
         .put<"/{1}/like">(Auth(), like_post)
+        .document(ApiDoc("Like post").error(404, "Resource not found"))
         .del<"/{1}/like">(Auth(), unlike_post)
+        .document(ApiDoc("Unlike post").error(404, "Resource not found"))
         .build();
 }
 

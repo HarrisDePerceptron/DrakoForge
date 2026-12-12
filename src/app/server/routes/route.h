@@ -37,6 +37,12 @@ inline void register_app_routes(ServerRuntime& runtime) {
     runtime.route(register_todo_routes);
     runtime.route(register_upload_routes);
     runtime.route(register_content_routes);
+#ifdef APP_INCLUDE_APIDOCS
+    runtime.api_docs(ApiDocs()
+                         .include_prefix("/api")
+                         .include_prefix("/status")
+                         .include_prefix("/public/uploads"));
+#endif
 }
 
 }

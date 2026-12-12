@@ -1,15 +1,22 @@
 # Introduction
 
-Drako Forge is a C++26 web application starter built on Drogon. It gives you
-the pieces to take an HTTP request from a typed route through your application
-logic to SQLite and return a paginated JSON response.
+Build APIs in C++26 with just a few lines of code. Drako Forge provides
+the foundations for building type-safe, database-backed web applications.
 
 ## Framework features
 
-- Register coroutine handlers, bind service dependencies, and group routes under a shared prefix. [Routing](/docs/routing)
-- Query SQLite with typed DAOs and generate CRUD endpoints from records. [Database & DAOs](/docs/database-and-daos) · [CRUD](/docs/crud)
-- Protect routes with JWT authentication, role checks, and custom middleware. [Auth & Middleware](/docs/auth-and-middleware)
-- Initialize services in an async startup callback and load settings from JSON or environment variables. [Application Structure](/docs/application-structure#section-startup) · [Configuration](/docs/configuration)
+- [Composable, type-safe routing](/docs/routing#section-combine-route-groups)
+- Consistent JSON responses
+- [Code-first database migrations](/docs/database-and-daos#section-evolve-a-schema)
+- [SQLite and experimental PostgreSQL](/docs/configuration#section-database)
+- [Automatic CRUD generation](/docs/crud)
+- Coroutine-enabled, high-throughput I/O
+- Built-in logging and [authentication](/docs/auth-and-middleware)
+- Automatic dependency injection
+- [Environment and file configuration](/docs/configuration)
+- [Automated testing with Catch2](/docs/testing)
+- [Automatic OpenAPI documentation](/docs/routing#section-automatic-http-api-reference)
+- [Interactive API testing](/docs/routing#section-try-requests-from-the-reference)
 
 ## Prerequisites
 
@@ -34,7 +41,9 @@ xmake
 xmake run app_server
 ```
 
-Open [the social demo](/). The shipped local demo account uses `test_user` and `test_password`.
+The local server offers the social demo and the interactive API reference.
+The shipped demo account uses `test_user` and `test_password`.
+[Social demo](http://127.0.0.1:8080/) · [API reference](http://127.0.0.1:8080/apidocs)
 
 ## Make your first request
 
@@ -52,12 +61,13 @@ and the full list of server settings, see [Configuration](/docs/configuration).
 ## Build without documentation
 
 ```sh
-xmake f --docs=n
+xmake f --docs=n --apidocs=n
 xmake
 ```
 
-Use `xmake f --docs=y` to enable the built-in guide again. The build renders
-the numbered Markdown chapters in `docs/` and embeds them in the server.
+Use `--docs=y` to include the built-in guide at `/docs` and `--apidocs=y` to
+include the API reference at `/apidocs`. In release builds, also set
+[`server.api_docs.enabled`](/docs/configuration#section-api-documentation) to `true`.
 
 Continue with [Application Structure](/docs/application-structure) to see how the app starts, or
 see [Development](/docs/development) for Docker, tests, and sanitizers.

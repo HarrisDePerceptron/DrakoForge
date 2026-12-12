@@ -4,16 +4,17 @@
 
 #include <drogon/drogon.h>
 
-#include <map>
-
 namespace APP_NAMESPACE {
 
 namespace {
 
 using namespace drogon;
 
-Task<HttpResponsePtr> status(HttpRequestPtr request) {
-    co_return api_ok(*request, std::map<std::string, bool>{{"ok", true}});
+struct StatusPayload {
+    bool ok;
+};
+Task<APP_NAMESPACE::Result<StatusPayload>> status() {
+    co_return StatusPayload{true};
 }
 
 }

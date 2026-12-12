@@ -12,6 +12,9 @@ class TodoItemService final
                          CrudExcludeFromFilters<&TodoItem::id, &TodoItem::title,
                                                 &TodoItem::done>> {
   public:
+    struct ListQuery {
+        TodoList::Id list_id;
+    };
     TodoItemService(TodoItemDao dao,
                     std::shared_ptr<const TodoListService> lists)
         : CrudService(std::move(dao)), lists_(std::move(lists)) {}

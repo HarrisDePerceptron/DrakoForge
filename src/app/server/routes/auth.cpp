@@ -29,24 +29,18 @@ Cookie session_cookie(const HttpRequestPtr& request, std::string value,
     return cookie;
 }
 
-Credentials read_credentials(const HttpRequestPtr& request,
-                             std::size_t max_body_bytes) {
-    Credentials credentials;
-    const auto body = request->body();
-    if (request->contentType() != CT_APPLICATION_JSON ||
-        body.size() > max_body_bytes || glz::validate_json(body) ||
-        glz::read<glz::opts{.error_on_missing_keys = true}>(credentials,
-                                                            body) ||
-        credentials.username.empty() || credentials.username.size() > 128 ||
+Credentials read_credentials(Credentials credentials) {
+    if (credentials.username.empty() || credentials.username.size() > 128 ||
         credentials.password.empty() || credentials.password.size() > 1024) {
         throw RequestValidationError("Send a JSON username and password.");
     }
     return credentials;
 }
 
-Task<HttpResponsePtr> signup(std::shared_ptr<const UserService> users,
-                             HttpRequestPtr request) {
-    auto credentials = read_credentials(request, 8192);
+Task<APP_NAMESPACE::Result<Identity, 201>>
+signup(std::shared_ptr<const UserService> users, HttpRequestPtr request,
+       Body<Credentials, 8192, "Send a JSON username and password."> body) {
+    auto credentials = read_credentials(std::move(body.value));
     const auto& name = credentials.username;
     if (name.size() < 3 || name.size() > 32 ||
         name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTU"
@@ -61,12 +55,14 @@ Task<HttpResponsePtr> signup(std::shared_ptr<const UserService> users,
         co_return api_error(*request, k409Conflict, "CONFLICT",
                             "That username is already taken.");
     }
-    co_return api_ok(*request, std::move(identity), k201Created);
+    co_return identity;
 }
 
-Task<HttpResponsePtr> login(std::shared_ptr<const UserService> users,
-                            const Tokens& tokens, HttpRequestPtr request) {
-    const auto credentials = read_credentials(request, 4096);
+Task<APP_NAMESPACE::Result<LoginResult>>
+login(std::shared_ptr<const UserService> users, const Tokens& tokens,
+      HttpRequestPtr request,
+      Body<Credentials, 4096, "Send a JSON username and password."> body) {
+    const auto credentials = read_credentials(std::move(body.value));
     const auto roles = co_await users->authenticate(credentials.username,
                                                     credentials.password);
     if (!roles) {
@@ -87,14 +83,14 @@ Task<HttpResponsePtr> login(std::shared_ptr<const UserService> users,
     co_return response;
 }
 
-Task<HttpResponsePtr> logout(HttpRequestPtr request) {
+Task<APP_NAMESPACE::Result<void>> logout(HttpRequestPtr request) {
     auto response = api_ok(*request);
     response->addCookie(session_cookie(request, "expired", 0));
     response->addHeader("Cache-Control", "no-store");
     co_return response;
 }
 
-Task<HttpResponsePtr> current_user(HttpRequestPtr request) {
+Task<APP_NAMESPACE::Result<Identity>> current_user(HttpRequestPtr request) {
     auto response = api_ok(*request, Identity{get_current_username(*request)});
     response->addHeader("Cache-Control", "no-store");
     co_return response;
@@ -106,10 +102,13 @@ void register_auth_routes(ServerRuntime& runtime,
                           std::shared_ptr<const UserService> users,
                           const Tokens& tokens) {
     auto routes = runtime.routes<"/api">();
-    auto accounts = routes.with(users)
-                        .post<"/signup">(signup)
-                        .with(std::cref(tokens))
-                        .post<"/login">(login);
+    auto accounts =
+        routes.with(users)
+            .post<"/signup">(signup)
+            .document(ApiDoc("Sign up").error(409, "Username already taken"))
+            .with(std::cref(tokens))
+            .post<"/login">(login)
+            .document(ApiDoc("Login").error(401, "Invalid credentials"));
     routes.post<"/logout">(logout)
         .get<"/me">(Auth(), current_user)
         .merge(accounts)

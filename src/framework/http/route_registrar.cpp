@@ -12,7 +12,7 @@ void RouteTable::install(const std::vector<RouteDefinition>& routes) {
                 throw std::invalid_argument("Route clash: " + route.path +
                                             " and " + existing.path);
         }
-        pending.push_back({route.method, route.path});
+        pending.push_back({route.method, route.path, route.operations});
     }
 
     for (const auto& route : routes)

@@ -20,8 +20,9 @@ using namespace drogon;
 
 constexpr RoutePath download_prefix{"/public/uploads"};
 
-Task<HttpResponsePtr> upload(const ServerRuntime& runtime,
-                             HttpRequestPtr request) {
+Task<APP_NAMESPACE::Result<UploadResult, 201>>
+upload(const ServerRuntime& runtime, UploadedFile input) {
+    auto& request = input.request;
     const auto saved = co_await runtime.run_blocking(
         [&] -> std::expected<std::string, UploadError> {
             MultiPartParser parser;
@@ -60,8 +61,8 @@ Task<HttpResponsePtr> upload(const ServerRuntime& runtime,
     co_return response;
 }
 
-Task<HttpResponsePtr> download(const ServerRuntime& runtime,
-                               HttpRequestPtr request, std::string name) {
+Task<FileResult> download(const ServerRuntime& runtime, HttpRequestPtr request,
+                          std::string name) {
     co_return co_await runtime.run_blocking([&] {
         const auto file = runtime.uploads().find(name);
         if (!file)
@@ -81,11 +82,15 @@ void register_upload_routes(ServerRuntime& runtime) {
     runtime.routes<"/api">()
         .with(std::cref(runtime))
         .post<"/uploads">(Auth(), upload)
+        .document(ApiDoc("Upload file")
+                      .error(413, "File too large")
+                      .error(415, "Unsupported file type"))
         .build();
 
     runtime.routes<download_prefix>()
         .with(std::cref(runtime))
         .get<"/{1}">(download)
+        .document(ApiDoc("Download file").error(404, "File not found"))
         .build();
 }
 

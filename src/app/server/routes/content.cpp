@@ -14,10 +14,11 @@ namespace {
 
 using namespace drogon;
 
-Task<HttpResponsePtr> content(const Logger& log, HttpRequestPtr request) {
+Task<APP_NAMESPACE::Result<Content>> content(const Logger& log,
+                                             HttpRequestPtr request) {
     const auto result = co_await fetch_content();
     if (result)
-        co_return api_ok(*request, *result);
+        co_return *result;
 
     if (result.error() == ContentError::timeout) {
         log.write(LogLevel::warn, "Content provider timed out");
@@ -35,6 +36,9 @@ void register_content_routes(ServerRuntime& runtime) {
     runtime.routes()
         .with(std::cref(runtime.log()))
         .get<"/api/content">(content)
+        .document(ApiDoc("Content")
+                      .error(502, "Invalid upstream response")
+                      .error(504, "Upstream timeout"))
         .build();
 }
 

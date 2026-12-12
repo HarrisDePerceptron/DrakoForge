@@ -177,3 +177,19 @@ TEST_CASE("API exception handling preserves field validation and hides "
     CHECK(failure->getHeader("X-Request-ID") ==
           response->getHeader("X-Request-ID"));
 }
+
+TEST_CASE("Scalar loads the bundle and specification from the configured path",
+          "[http][apidocs]") {
+    const FixtureClient client("");
+    auto page = client.get("/fixture/reference");
+    REQUIRE(page->statusCode() == drogon::k200OK);
+    CHECK(page->body().contains("hideTestRequestButton: true"));
+    CHECK(page->body().contains("/fixture/reference/scalar.js"));
+    CHECK(page->body().contains("/fixture/reference/openapi.json"));
+    CHECK(client.get("/fixture/reference/scalar.js")->statusCode() ==
+          drogon::k200OK);
+    auto spec = client.get("/fixture/reference/openapi.json");
+    REQUIRE(spec->statusCode() == drogon::k200OK);
+    REQUIRE(spec->getJsonObject());
+    CHECK((*spec->getJsonObject())["paths"].isMember("/fixture/separate/{id}"));
+}
