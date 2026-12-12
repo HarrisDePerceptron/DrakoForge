@@ -13,6 +13,18 @@
 
 namespace APP_NAMESPACE {
 
+template <class Service>
+struct CrudPage
+    : APP_NAMESPACE::Result<PagedResult<typename Service::Response>> {
+    using APP_NAMESPACE::Result<
+        PagedResult<typename Service::Response>>::Result;
+    static void describe(detail::Operation& op) {
+        op.per_page = op.paged = true;
+        op.output = Service::Policy::schema(detail::CrudOperation::read);
+        op.query = Service::Policy::schema(detail::CrudOperation::filter);
+    }
+};
+
 struct CrudMethods {
     bool list = true;
     bool get = true;
@@ -77,6 +89,42 @@ class CrudRouter : public std::enable_shared_from_this<CrudRouter<Service>> {
         if (!router)
             throw std::logic_error(
                 "CRUD route registration requires a shared router");
+        std::vector<detail::Operation> collection, item;
+        auto add_operation = [&](bool enabled, bool by_id, std::string verb) {
+            if (!enabled)
+                return;
+            auto& op = (by_id ? item : collection).emplace_back();
+            op.verb = verb;
+            (detail::describe_auth<Middleware>(op), ...);
+            op.status = verb == "post" ? 201 : 200;
+            op.per_page = op.paged = !by_id && verb == "get";
+            op.empty = verb == "delete";
+            if (by_id) {
+                op.paths.append(detail::api_schema<Id>());
+                op.extra.error(404, "Resource not found");
+            }
+            using Action = detail::CrudOperation;
+            if constexpr (requires { Policy::schema(Action::read); }) {
+                if (!op.empty)
+                    op.output = Policy::schema(Action::read);
+                if (op.paged) {
+                    op.query = Policy::schema(Action::filter);
+                    if constexpr (requires { typename Service::ListQuery; })
+                        op.query =
+                            detail::api_schema<typename Service::ListQuery>();
+                }
+                if (verb == "post")
+                    op.body = Policy::schema(Action::create);
+                if (verb == "patch")
+                    op.body = Policy::schema(Action::patch);
+            } else if (!op.empty)
+                op.output = detail::api_schema<Response>();
+        };
+        add_operation(methods_.list, false, "get");
+        add_operation(methods_.create, false, "post");
+        add_operation(methods_.get, true, "get");
+        add_operation(methods_.patch, true, "patch");
+        add_operation(methods_.remove, true, "delete");
         auto chain = detail::route_middleware_chain(std::move(middleware)...);
         auto callables =
             std::make_shared<const std::vector<detail::RouteMiddleware>>(
@@ -86,14 +134,14 @@ class CrudRouter : public std::enable_shared_from_this<CrudRouter<Service>> {
                 [router, callables](drogon::HttpRequestPtr request) {
                     return router->handle(std::move(request), {}, *callables);
                 },
-                chain.native)
+                chain.native, std::move(collection))
             .template add<detail::all_route_methods, RoutePath{"/{1}"}>(
                 [router, callables](drogon::HttpRequestPtr request,
                                     std::string id) {
                     return router->handle(std::move(request), std::move(id),
                                           *callables);
                 },
-                std::move(chain.native));
+                std::move(chain.native), std::move(item));
     }
 
     static void mount(drogon::HttpAppFramework& server, std::string path,

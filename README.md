@@ -1,8 +1,24 @@
 # Drako Forge
 
-A C++26 web application starter built with Drogon and Xmake.
+Build APIs in C++26 with just a few lines of code. Drako Forge provides
+the foundations for building type-safe, database-backed web applications.
 
 [Online documentation](https://harrisdeperceptron.github.io/DrakoForge/)
+
+## Framework features
+
+- [Composable, type-safe routing](docs/7_Routing.md#combine-route-groups)
+- Consistent JSON responses
+- [Code-first database migrations](docs/5_Database_and_DAOs.md#evolve-a-schema)
+- [SQLite and experimental PostgreSQL](docs/12_Configuration.md#database)
+- [Automatic CRUD generation](docs/8_CRUD.md)
+- Coroutine-enabled, high-throughput I/O
+- Built-in logging and [authentication](docs/9_Auth_and_Middleware.md)
+- Automatic dependency injection
+- [Environment and file configuration](docs/12_Configuration.md)
+- [Automated testing with Catch2](docs/11_Testing.md)
+- [Automatic OpenAPI documentation](docs/7_Routing.md#automatic-http-api-reference)
+- [Interactive API testing](docs/7_Routing.md#try-requests-from-the-reference)
 
 ## Getting started
 

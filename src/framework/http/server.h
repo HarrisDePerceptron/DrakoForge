@@ -40,6 +40,16 @@ struct DatabaseConfig {
     std::optional<bool> migrate_on_startup;
 };
 
+struct ApiDocsConfig {
+#ifdef DRAKOFORGE_DEBUG
+    bool enabled = true;
+    bool live_test = true;
+#else
+    bool enabled = false;
+    bool live_test = false;
+#endif
+};
+
 struct ServerConfig {
     std::string bind_address = "127.0.0.1";
     int port = 8080;
@@ -55,6 +65,7 @@ struct ServerConfig {
     std::size_t max_upload_bytes = APP_NAMESPACE::max_upload_bytes;
     std::size_t worker_threads = Workers::default_thread_count;
     std::size_t worker_queue_capacity = Workers::default_queue_capacity;
+    ApiDocsConfig api_docs{};
 
     void validate() const;
 };
@@ -72,6 +83,7 @@ struct ResolvedServerConfig {
     std::size_t max_request_bytes;
     std::size_t worker_threads = Workers::default_thread_count;
     std::size_t worker_queue_capacity = Workers::default_queue_capacity;
+    ApiDocsConfig api_docs{};
 };
 
 ResolvedServerConfig resolve_server_config(const std::filesystem::path& root,

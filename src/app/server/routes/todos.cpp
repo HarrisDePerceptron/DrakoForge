@@ -47,7 +47,7 @@ auto require_record_owner(std::shared_ptr<const UserService> users,
     };
 }
 
-TodoList::Id read_todo_list_id(const HttpRequest& request) {
+TodoItemService::ListQuery read_item_query(const HttpRequest& request) {
     for (const auto& [name, value] : request.parameters()) {
         if (name != "page" && name != "per_page" && name != "list_id")
             throw CrudValidationError("Unknown item filter.");
@@ -56,7 +56,7 @@ TodoList::Id read_todo_list_id(const HttpRequest& request) {
         parse_crud_integer<TodoList::Id>(request.getParameter("list_id"));
     if (list_id <= 0)
         throw CrudValidationError("Use a positive list_id as the item filter.");
-    return list_id;
+    return {list_id};
 }
 
 template <typename Service>
@@ -81,7 +81,7 @@ class TodoRouter final : public CrudRouter<Service> {
                 owner, page, read_crud_filters<Service>(request));
         } else {
             co_return co_await this->service().list_for(
-                owner, read_todo_list_id(request), page);
+                owner, read_item_query(request).list_id, page);
         }
     }
 
@@ -95,7 +95,7 @@ class TodoRouter final : public CrudRouter<Service> {
     std::shared_ptr<const UserService> users_;
 };
 
-Task<HttpResponsePtr>
+Task<CrudPage<TodoListService>>
 list_user_todos(std::shared_ptr<const UserService> users,
                 std::shared_ptr<const TodoListService> todo_lists,
                 HttpRequestPtr request, std::string user_id) {
@@ -111,7 +111,7 @@ list_user_todos(std::shared_ptr<const UserService> users,
     auto lists = co_await todo_lists->list_for(
         owner, read_page(*request, 100),
         read_crud_filters<TodoListService>(*request));
-    co_return api_ok(*request, std::move(lists));
+    co_return std::move(lists);
 }
 
 Task<HttpResponsePtr> todo_page(const std::string& asset_prefix,
@@ -147,6 +147,7 @@ void register_todo_routes(ServerRuntime& runtime,
     runtime.routes<"/api/users">()
         .with(users, todo_lists)
         .get<"/{1}/todo-lists">(Auth(), list_user_todos)
+        .document(ApiDoc("List user todos").error(404, "Resource not found"))
         .build();
 }
 

@@ -94,6 +94,8 @@ Start the app with `xmake run app_server`. It listens on
 | --- | --- |
 | `bind_address` | `127.0.0.1` |
 | `port` | `8080` |
+| `api_docs.enabled` | Debug `true`, release `false` |
+| `api_docs.live_test` | Debug `true`, release `false` |
 | `max_connections` | `64` |
 | `worker_threads` | `4` concurrent blocking jobs |
 | `worker_queue_capacity` | `32` waiting blocking jobs |
@@ -120,6 +122,47 @@ under that prefix.
 controls where uploaded files are stored. For older links issued with custom
 settings, replace the old upload URL prefix with `/public/uploads/` and keep
 the filename.
+
+## API documentation
+
+The demo calls `runtime.api_docs()` when built with `--apidocs=y` (the default).
+Debug builds serve the interactive reference by default. Release builds leave
+both settings off. Each setting defaults independently.
+
+To publish the reference without Scalar’s **Test Request** button, add this
+object to `config.json` or merge its `api_docs` field into your existing `server`.
+
+```json
+{
+  "server": {
+    "api_docs": {
+      "enabled": true,
+      "live_test": false
+    }
+  }
+}
+```
+
+You can also set the same values in the environment or `.env`.
+
+```sh
+APP_SERVER_API_DOCS_ENABLED=true
+APP_SERVER_API_DOCS_LIVE_TEST=false
+```
+
+Restart the server to apply changes. Process variables take precedence over
+`.env`, which takes precedence over `config.json`.
+
+- With `enabled=false`, the server skips registration of the page, Scalar
+  bundle and OpenAPI JSON, regardless of `live_test`.
+- With `enabled=true`, anyone who can reach the demo can access `/apidocs`,
+  `/apidocs/scalar.js` and `/apidocs/openapi.json`.
+- With `live_test=true`, readers can send real requests to the current server.
+  Hiding the button leaves the API routes and their authentication rules unchanged.
+
+Building the demo with `xmake f --apidocs=n` omits the registration call.
+Runtime settings cannot enable it until you rebuild with `--apidocs=y`.
+The framework guide at `/docs` has its own `--docs` switch.
 
 ## Supply settings from C++
 

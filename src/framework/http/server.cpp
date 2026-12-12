@@ -164,7 +164,8 @@ ResolvedServerConfig resolve_config(const fs::path& root,
             config.max_upload_bytes,
             config.max_upload_bytes + multipart_allowance,
             config.worker_threads,
-            config.worker_queue_capacity};
+            config.worker_queue_capacity,
+            config.api_docs};
 }
 
 void register_shutdown(drogon::HttpAppFramework& server,

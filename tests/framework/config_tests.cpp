@@ -113,6 +113,42 @@ TEST_CASE("Glaze rejects invalid application and server configuration",
                       "invalid value for APP_SERVER");
 }
 
+TEST_CASE("API documentation defaults follow the build mode",
+          "[config][apidocs]") {
+    const ServerConfig config;
+#ifdef DRAKOFORGE_DEBUG
+    CHECK(config.api_docs.enabled);
+    CHECK(config.api_docs.live_test);
+#else
+    CHECK_FALSE(config.api_docs.enabled);
+    CHECK_FALSE(config.api_docs.live_test);
+#endif
+}
+
+TEST_CASE("Environment overrides API documentation file settings",
+          "[config][apidocs]") {
+    TemporaryDirectory temporary;
+    SavedEnvironment enabled("APP_SERVER_API_DOCS_ENABLED");
+    SavedEnvironment interactive("APP_SERVER_API_DOCS_LIVE_TEST");
+    REQUIRE(unsetenv("APP_SERVER_API_DOCS_ENABLED") == 0);
+    REQUIRE(unsetenv("APP_SERVER_API_DOCS_LIVE_TEST") == 0);
+    std::ofstream(temporary.path() / "config.json")
+        << R"({"server":{"api_docs":{"enabled":true,"live_test":false}}})";
+    const auto settings = [&] {
+        auto config =
+            load_config<AppConfig<StandaloneConfig>>(temporary.path());
+        return resolve_server_config(temporary.path(), config.server).api_docs;
+    };
+    auto file = settings();
+    CHECK(file.enabled);
+    CHECK_FALSE(file.live_test);
+    REQUIRE(setenv("APP_SERVER_API_DOCS_ENABLED", "false", 1) == 0);
+    REQUIRE(setenv("APP_SERVER_API_DOCS_LIVE_TEST", "true", 1) == 0);
+    auto overridden = settings();
+    CHECK_FALSE(overridden.enabled);
+    CHECK(overridden.live_test);
+}
+
 TEST_CASE("Nested environment overrides follow source and field precedence",
           "[config]") {
     TemporaryDirectory temporary;

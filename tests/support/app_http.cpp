@@ -79,6 +79,7 @@ class TestApp {
         const auto port = loopback_port();
         ServerConfig server;
         server.port = port;
+        server.api_docs = {.enabled = true, .live_test = true};
         server.log_level = "warn";
         if (const auto* connection = std::getenv("TEST_POSTGRES_CONNECTION");
             connection && *connection) {

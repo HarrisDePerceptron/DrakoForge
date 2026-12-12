@@ -300,7 +300,10 @@ class FixtureServer {
             throw std::runtime_error("Could not initialize libsodium");
         auto database = test_support::open_fixture_database();
         runtime_ = std::make_shared<ServerRuntime>(
-            server, ResolvedServerConfig{.public_url_prefix = "/public/"},
+            server,
+            ResolvedServerConfig{
+                .public_url_prefix = "/public/",
+                .api_docs = {.enabled = true, .live_test = false}},
             Logger(LogLevel::error),
             Tokens(fixture_signing_key, std::chrono::seconds(1800)));
         using ReflectedWidgetService = CrudService<WidgetDao>;
@@ -381,6 +384,9 @@ class FixtureServer {
         if (!clash_rejected)
             throw std::logic_error(
                 "Expected the separate route group clash to be rejected");
+
+        runtime_->api_docs(
+            ApiDocs().path("/fixture/reference").include_prefix("/fixture"));
     }
 
     unsigned short port_;

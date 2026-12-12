@@ -2,6 +2,7 @@
 
 #include "framework/db/dao_record.h"
 #include "framework/http/request_validation.h"
+#include "framework/http/api_docs.h"
 
 #include <glaze/glaze.hpp>
 #include <glaze/reflection/get_name.hpp>
@@ -204,6 +205,33 @@ template <typename Dao, typename... Exclusions> struct ReflectedCrudFields {
         -> std::tuple<std::optional<Value<index>>...>;
     using Patch = decltype(patch_type(indices));
 
+    static Json::Value schema(CrudOperation operation) {
+        auto result = schema_type("object");
+        auto add = [&]<size_t I>() {
+            const std::string key(names[I]);
+            if (!includes(operation, key))
+                return;
+            if ((operation == CrudOperation::create ||
+                 operation == CrudOperation::patch) &&
+                Traits<I>::primary)
+                return;
+            result["properties"][key] = api_schema<Value<I>>();
+            if (operation == CrudOperation::create &&
+                !Nullable<Value<I>>::nullable && !Traits<I>::default_metadata())
+                result["required"].append(key);
+        };
+        [&]<size_t... I>(std::index_sequence<I...>) {
+            (add.template operator()<I>(), ...);
+        }(indices);
+        if constexpr (Record::generated_id) {
+            if ((operation == CrudOperation::read ||
+                 operation == CrudOperation::filter) &&
+                includes(operation, Record::key_column))
+                result["properties"][std::string(Record::key_column)] =
+                    api_schema<typename Record::Id>();
+        }
+        return result;
+    }
     static Response to_response(const Record& row) {
         return response(row, indices);
     }

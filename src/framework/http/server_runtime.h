@@ -86,6 +86,10 @@ class ServerRuntime {
         return workers_.run_blocking(std::move(work));
     }
 
+    void api_docs(ApiDocs options = {}) {
+        if (config_.api_docs.enabled)
+            routes_.serve(std::move(options), config_.api_docs.live_test);
+    }
     Workers& workers() const { return workers_; }
 
   private:
