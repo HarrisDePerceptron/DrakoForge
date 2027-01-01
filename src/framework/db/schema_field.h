@@ -17,7 +17,17 @@
 
 namespace APP_NAMESPACE {
 
-enum class ColumnType { text, integer, boolean, real, datetime };
+enum class ColumnType {
+    text,
+    int8,
+    int16,
+    int32,
+    int64,
+    boolean,
+    float32,
+    float64,
+    datetime
+};
 
 using ColumnDefault =
     std::variant<std::string, std::int64_t, bool, double, DaoDateTime>;
@@ -108,10 +118,11 @@ template <typename T, auto initial> auto default_value() {
                       "integer default must fit the field");
         return static_cast<Scalar>(initial);
     } else {
-        static_assert(std::same_as<Scalar, double> &&
-                          std::same_as<decltype(initial), double>,
-                      "real defaults require a double template argument");
-        constexpr double number = initial;
+        static_assert(
+            (std::same_as<Scalar, double> || std::same_as<Scalar, float>) &&
+                std::same_as<decltype(initial), Scalar>,
+            "floating defaults must match the field type");
+        constexpr Scalar number = initial;
         static_assert(number >= -std::numeric_limits<double>::max() &&
                           number <= std::numeric_limits<double>::max(),
                       "default must be finite");
@@ -183,10 +194,20 @@ template <typename T> constexpr ColumnType column_type() {
         return ColumnType::text;
     else if constexpr (std::same_as<T, bool>)
         return ColumnType::boolean;
-    else if constexpr (std::signed_integral<T>)
-        return ColumnType::integer;
+    else if constexpr (std::signed_integral<T>) {
+        static_assert(sizeof(T) <= 8,
+                      "integers wider than 64 bits are unsupported");
+        if constexpr (sizeof(T) == 1)
+            return ColumnType::int8;
+        if constexpr (sizeof(T) == 2)
+            return ColumnType::int16;
+        if constexpr (sizeof(T) == 4)
+            return ColumnType::int32;
+        return ColumnType::int64;
+    } else if constexpr (std::same_as<T, float>)
+        return ColumnType::float32;
     else if constexpr (std::same_as<T, double>)
-        return ColumnType::real;
+        return ColumnType::float64;
     else if constexpr (std::same_as<T, DaoDateTime>)
         return ColumnType::datetime;
     else

@@ -9,6 +9,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -145,19 +146,33 @@ drogon::Task<drogon::orm::Result> await_query(Awaiter query) {
     co_return std::move(*result);
 }
 
-// Text-format integral parameters let PostgreSQL infer the target width
+// Drogon reads one-byte SQLite parameters through plain char, which is
+// unsigned on Linux ARM64. Widen before the driver sees the original bytes.
+template <typename T> constexpr decltype(auto) sqlite_argument(const T& value) {
+    using Scalar = typename Nullable<T>::Type;
+    if constexpr (std::signed_integral<Scalar> && sizeof(Scalar) <= 2) {
+        if constexpr (std::same_as<T, Scalar>)
+            return static_cast<std::int64_t>(value);
+        else
+            return std::optional<std::int64_t>(value);
+    } else {
+        return (value);
+    }
+}
+
+// Text-format numeric parameters let PostgreSQL infer the target width
 // from the expression, instead of requiring the binder's binary width.
 template <typename T>
 void bind_argument(drogon::orm::internal::SqlBinder& binder,
                    drogon::orm::ClientType client_type, const T& value) {
     using Scalar = typename Nullable<T>::Type;
-    if constexpr (std::integral<Scalar>) {
+    if constexpr (std::integral<Scalar> || std::floating_point<Scalar>) {
         if (client_type == drogon::orm::ClientType::PostgreSQL) {
             const auto bind_scalar = [&](Scalar scalar) {
                 if constexpr (std::same_as<Scalar, bool>)
                     binder << std::string(scalar ? "true" : "false");
                 else
-                    binder << std::to_string(scalar);
+                    binder << std::format("{}", scalar);
             };
             if constexpr (std::same_as<T, Scalar>) {
                 bind_scalar(value);
@@ -169,15 +184,16 @@ void bind_argument(drogon::orm::internal::SqlBinder& binder,
             return;
         }
     }
-    binder << value;
+    if (client_type == drogon::orm::ClientType::Sqlite3)
+        binder << sqlite_argument(value);
+    else
+        binder << value;
 }
 
 template <typename... Args>
 drogon::Task<drogon::orm::Result>
 execute_on(const drogon::orm::DbClientPtr& client, std::string sql,
            Args... args) {
-    if (client->type() != drogon::orm::ClientType::PostgreSQL)
-        co_return co_await await_query(client->execSqlCoro(sql, args...));
     auto binder = *client << sql;
     (bind_argument(binder, client->type(), args), ...);
     co_return co_await await_query(

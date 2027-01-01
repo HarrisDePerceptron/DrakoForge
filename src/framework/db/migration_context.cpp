@@ -1,3 +1,4 @@
+#include "sql_types.h"
 #include "migrations.h"
 
 #include <algorithm>
@@ -14,21 +15,6 @@ std::string identifier(std::string_view name) {
     if (name.empty() || name.find('\0') != std::string_view::npos)
         throw std::invalid_argument("invalid migration identifier");
     return quote_identifier(name);
-}
-
-std::string_view type_sql(ColumnType type, bool postgres) {
-    switch (type) {
-    case ColumnType::text:
-    case ColumnType::datetime:
-        return "TEXT";
-    case ColumnType::integer:
-        return postgres ? "BIGINT" : "INTEGER";
-    case ColumnType::boolean:
-        return postgres ? "BOOLEAN" : "INTEGER";
-    case ColumnType::real:
-        return postgres ? "DOUBLE PRECISION" : "REAL";
-    }
-    throw std::invalid_argument("invalid migration column type");
 }
 
 // Find a delimiter outside SQLite strings, identifiers and nested expressions.
@@ -140,7 +126,7 @@ drogon::Task<> MigrationContext::ensure_nullable_column(std::string table,
                   "AND pk = 0 AND hidden = 0 FROM pragma_table_xinfo(?) WHERE "
                   "name = ?",
                   table, column);
-    const auto sql_type = type_sql(type, postgres);
+    const auto sql_type = detail::sql_type(type, postgres);
     if (!rows.empty()) {
         std::string expected(sql_type);
         std::ranges::transform(expected, expected.begin(), [](unsigned char c) {
@@ -151,9 +137,11 @@ drogon::Task<> MigrationContext::ensure_nullable_column(std::string table,
                                      table + "." + column);
         co_return;
     }
-    co_await execute_on(tx_.client(), "ALTER TABLE " + this->qualified(table) +
-                                          " ADD COLUMN " + identifier(column) +
-                                          " " + std::string(sql_type));
+    co_await execute_on(
+        tx_.client(),
+        "ALTER TABLE " + this->qualified(table) + " ADD COLUMN " +
+            identifier(column) + " " + std::string(sql_type) +
+            detail::scalar_check(type, identifier(column), postgres));
 }
 
 drogon::Task<> MigrationContext::rename_column(std::string table,
@@ -268,7 +256,7 @@ drogon::Task<> MigrationContext::copy_sqlite_table(
     for (const auto& field : replacement_fields) {
         const auto type = field[1].as<std::string>();
         std::string storage;
-        if (type == "TEXT")
+        if (type == "TEXT" || type == "DATETIME")
             storage = "text";
         else if (type == "INTEGER")
             storage = "integer";

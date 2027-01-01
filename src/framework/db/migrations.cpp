@@ -1,4 +1,6 @@
+#include "migration_files.h"
 #include "migrations.h"
+#include "sql_types.h"
 
 #include <algorithm>
 #include <format>
@@ -33,7 +35,8 @@ std::string describe(const TableSchema& table) {
     for (const auto* column : columns) {
         append(result, column->name);
         append(result,
-               std::format("{}{}{}{}{}{}{}{}", static_cast<int>(column->type),
+               std::format("{}{}{}{}{}{}{}{}",
+                           magic_enum::enum_name(column->type),
                            column->nullable, column->primary, column->unique,
                            column->indexed, column->generated,
                            column->timestamp, column->index_descending));
@@ -281,13 +284,16 @@ class SchemaRunner {
 
     drogon::Task<> create_metadata(const DaoTransaction& tx) const {
         const auto& client = tx.client();
-        const auto now = std::string(database_->current_timestamp_sql());
+        const auto recorded =
+            "recorded_at " +
+            std::string(detail::sql_type(ColumnType::datetime, postgres_)) +
+            " NOT NULL DEFAULT (" +
+            std::string(database_->current_timestamp_sql()) + ")";
         co_await execute_on(
             client,
             "CREATE TABLE " + this->qualified(history_name) +
-                " (id TEXT PRIMARY KEY NOT NULL, disposition TEXT NOT NULL, "
-                "recorded_at TEXT NOT NULL DEFAULT (" +
-                now + ")" + (sql_ ? ", checksum TEXT NOT NULL)" : ")"));
+                " (id TEXT PRIMARY KEY NOT NULL, disposition TEXT NOT NULL, " +
+                recorded + (sql_ ? ", checksum TEXT NOT NULL)" : ")"));
         co_await execute_on(client,
                             "CREATE TABLE " + this->qualified(schema_name) +
                                 " (table_name TEXT PRIMARY KEY NOT NULL, "
@@ -295,9 +301,8 @@ class SchemaRunner {
                                 "revision TEXT NOT NULL)");
         co_await execute_on(
             client, "CREATE TABLE " + this->qualified(changes_name) +
-                        " (table_name TEXT NOT NULL, detail TEXT NOT NULL, "
-                        "recorded_at TEXT NOT NULL DEFAULT (" +
-                        now + "))");
+                        " (table_name TEXT NOT NULL, detail TEXT NOT NULL, " +
+                        recorded + ")");
     }
 
     void issue(std::string text) {
@@ -381,7 +386,8 @@ class SchemaRunner {
                 if (sql_ &&
                     (!checksummed || row[2].as<std::string>() !=
                                          migrations_[applied].checksum)) {
-                    this->issue("migration checksum mismatch for " + id);
+                    this->issue("migration checksum mismatch for " + id +
+                                "; run migrate diff or migrate restore");
                     co_return;
                 }
                 ++applied;
@@ -493,6 +499,9 @@ class SchemaRunner {
             }
         }
 
+        if (sql_ && checksummed && mode_ != MigrationMode::apply)
+            co_await detail::check_files(tx, *sql_, false, applied,
+                                         migrations_);
         if (mode_ != MigrationMode::apply) {
             if (!history)
                 report_.changes.emplace_back(
@@ -573,6 +582,8 @@ class SchemaRunner {
                                     : "Applied ") +
                 migration.id);
         }
+        if (sql_)
+            co_await detail::check_files(tx, *sql_, true, applied, migrations_);
         for (const auto& [name, saved] : previous) {
             if (registered_.contains(name))
                 continue;

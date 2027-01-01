@@ -7,6 +7,7 @@
 #include <glaze/core/reflect.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -25,7 +26,17 @@ template <typename T> T read_scalar(const drogon::orm::Field& field) {
             throw std::runtime_error("unknown DAO enum label: " + label);
         return *value;
     } else if constexpr (std::same_as<T, DaoDateTime>) {
-        return parse_dao_date_time(field.as<std::string>());
+        return read_dao_date_time(field.as<std::string>());
+    } else if constexpr (std::signed_integral<T> || std::floating_point<T>) {
+        const auto text = field.as<std::string>();
+        const auto end = text.data() + text.size();
+        T value{};
+        const auto result = std::from_chars(text.data(), end, value);
+        if (result.ec == std::errc::result_out_of_range)
+            throw std::out_of_range("DAO numeric value out of range");
+        if (result.ec != std::errc{} || result.ptr != end)
+            throw std::runtime_error("invalid DAO numeric value");
+        return value;
     } else {
         return field.as<T>();
     }

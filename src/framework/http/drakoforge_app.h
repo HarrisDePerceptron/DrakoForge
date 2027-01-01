@@ -1,4 +1,5 @@
 #pragma once
+#include "framework/db/migration_files.h"
 
 #include "framework/db/database_setup.h"
 #include "framework/http/server.h"
@@ -35,7 +36,10 @@ namespace detail {
 using StartApp = std::function<int(const std::filesystem::path&,
                                    std::optional<MigrationMode>, bool)>;
 
-int run_app_cli(int argc, char* argv[], const StartApp& start);
+using RecoverFiles =
+    std::function<int(const std::filesystem::path&, const RecoveryOptions&)>;
+int run_app_cli(int argc, char* argv[], const StartApp& start,
+                const RecoverFiles& recover);
 
 template <typename Arg, typename Config>
 constexpr bool is_setup_borrow =
@@ -298,10 +302,23 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
 
     int run(int argc, char* argv[]) const {
         return detail::run_app_cli(
-            argc, argv, [this](const auto& root, auto mode, bool yes) {
+            argc, argv,
+            [this](const auto& root, auto mode, bool yes) {
                 if (mode)
                     return this->migrate(root, *mode, yes);
                 return this->run_server(root);
+            },
+            [this](const auto& root, const detail::RecoveryOptions& options) {
+                if (!files_ &&
+                    options.action == detail::RecoveryOptions::Action::status)
+                    return 0;
+                if (!files_)
+                    throw std::runtime_error(
+                        "SQL migrations are not configured");
+                const auto config = load_config<AppConfig<Config>>(root);
+                return detail::recover_files(
+                    resolve_server_config(root, config.server).database, root,
+                    options);
             });
     }
 

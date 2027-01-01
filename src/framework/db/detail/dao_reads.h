@@ -266,11 +266,11 @@ auto BaseDao<Record, Derived, options>::find_page(TransactionScope tx,
     std::vector<std::string> omitted;
     if (!query.all) {
         auto projection = required_projection_;
-        for (const auto& name : optional_columns_) {
+        for (const auto& [name, expression] : optional_columns_) {
             if (std::ranges::find(query.selected, name) == query.selected.end())
                 omitted.push_back(name);
             else
-                append_column(projection, detail::quote_identifier(name));
+                append_column(projection, expression);
         }
         sql = "SELECT " + projection + " FROM " + table_;
     }
@@ -311,7 +311,7 @@ auto BaseDao<Record, Derived, options>::find_page(TransactionScope tx,
         ordering = std::move(search.rank);
     }
     for (const auto& [column, direction, case_insensitive] : query.ordering) {
-        auto expression = detail::quote_identifier(column);
+        auto expression = table_ + "." + detail::quote_identifier(column);
         if (case_insensitive)
             expression = database_->case_folded_text(expression);
         expression += direction == SortDirection::desc ? " DESC NULLS LAST"

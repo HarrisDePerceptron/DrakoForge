@@ -65,7 +65,7 @@ constexpr bool valid_operand() {
     } else if constexpr (op == PredicateOp::eq) {
         return std::constructible_from<Value, T>;
     } else {
-        return (std::signed_integral<Scalar> || std::same_as<Scalar, double> ||
+        return (std::signed_integral<Scalar> || std::floating_point<Scalar> ||
                 std::same_as<Scalar, DaoDateTime>) &&
                std::constructible_from<Scalar, T>;
     }

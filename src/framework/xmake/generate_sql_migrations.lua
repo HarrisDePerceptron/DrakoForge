@@ -1,10 +1,9 @@
 local function raw_string(contents)
-	local delimiter = "DF_SQL"
-	while contents:find(")" .. delimiter .. '"', 1, true) do
-		delimiter = delimiter .. "_"
-		assert(#delimiter <= 16, "SQL migration contains reserved delimiters")
-	end
-	return 'R"' .. delimiter .. "(" .. contents .. ")" .. delimiter .. '"'
+    -- Byte escapes preserve CRLF and arbitrary source bytes across compilers.
+    local bytes = contents:gsub(".", function(c)
+        return string.format("\\x%02x", string.byte(c))
+    end)
+    return 'std::string_view{"' .. bytes .. '", ' .. #contents .. '}'
 end
 
 function main(directory, output)

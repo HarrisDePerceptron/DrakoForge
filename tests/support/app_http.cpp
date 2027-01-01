@@ -14,6 +14,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <fstream>
+#include <print>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -62,6 +64,45 @@ unsigned short loopback_port() {
     return ntohs(address.sin_port);
 }
 
+// The demo embeds SQLite history. Exercise PostgreSQL's development
+// bootstrap in a private checkout without touching those files.
+auto postgres_app() {
+    return DrakoForgeApp<Config>{}
+        .setup(setup_server,
+               []() -> std::span<const MigrationFile> { return {}; })
+        .route(register_app_routes);
+}
+
+class PostgresSchema {
+  public:
+    explicit PostgresSchema(const std::string& connection)
+        : admin_(drogon::sync_wait(open_postgres_database(connection))),
+          name_("e2e_" + std::to_string(getpid()) + "_" +
+                std::to_string(std::chrono::steady_clock::now()
+                                   .time_since_epoch()
+                                   .count())) {
+        admin_->client()->execSqlSync("CREATE SCHEMA " +
+                                      detail::quote_identifier(name_));
+    }
+    PostgresSchema(const PostgresSchema&) = delete;
+    ~PostgresSchema() {
+        try {
+            admin_->client()->execSqlSync(
+                "DROP SCHEMA " + detail::quote_identifier(name_) + " CASCADE");
+        } catch (const std::exception& error) {
+            std::println(stderr, "Failed to clean up E2E schema {}: {}", name_,
+                         error.what());
+        }
+    }
+    std::string connection_string(const std::string& connection) const {
+        return connection + " options='-c search_path=" + name_ + "'";
+    }
+
+  private:
+    DatabaseBackendPtr admin_;
+    std::string name_;
+};
+
 class TestApp {
   public:
     ~TestApp() {
@@ -84,12 +125,33 @@ class TestApp {
         if (const auto* connection = std::getenv("TEST_POSTGRES_CONNECTION");
             connection && *connection) {
             server.database.backend = "postgres";
-            server.database.postgres.connection_string = connection;
-            if (forge().migrate(root_.path(), server, MigrationMode::apply) !=
-                0)
-                throw std::runtime_error("Could not prepare the E2E database");
+            postgres_.emplace(connection);
+            server.database.postgres.connection_string =
+                postgres_->connection_string(connection);
+            server.database.migrate_on_startup = true;
+            // The development startup path detects a checkout by this file.
+            if (!std::ofstream(root_.path() / "xmake.lua"))
+                throw std::runtime_error(
+                    "Cannot create temporary E2E checkout");
+        } else if (forge().migrate(root_.path(), server, MigrationMode::apply,
+                                   true) != 0) {
+            throw std::runtime_error(
+                "Could not prepare isolated SQLite E2E database");
         }
         database_ = resolve_server_config(root_.path(), server).database;
+        if (postgres_) {
+            const auto directory = root_.path() / "src/app/migrations";
+            const auto schema = postgres_app().schema();
+            auto initial = drogon::sync_wait(prepare_managed_database(
+                database_, schema, MigrationMode::apply, directory));
+            if (!initial.database ||
+                !fs::is_regular_file(directory /
+                                     "00000000000000_baseline.postgres.sql") ||
+                !fs::is_regular_file(directory / "baseline.postgres.schema") ||
+                fs::exists(directory / "baseline.sqlite.schema"))
+                throw std::runtime_error(
+                    "PostgreSQL baseline generation failed");
+        }
         if (setenv("APP_JWT_SECRET", std::string(64, '1').c_str(), 1) != 0)
             throw std::runtime_error("Could not set the E2E signing key");
 
@@ -103,8 +165,9 @@ class TestApp {
                     if (stopping_.load())
                         this->queue_shutdown();
                 });
-                stopped.set_value(APP_NAMESPACE::forge().run_server(
-                    root_.path(), server, Config{}));
+                auto app = postgres_ ? postgres_app() : APP_NAMESPACE::forge();
+                stopped.set_value(
+                    app.run_server(root_.path(), server, Config{}));
             } catch (...) {
                 stopped.set_exception(std::current_exception());
             }
@@ -151,6 +214,7 @@ class TestApp {
 
     TemporaryRoot root_;
     DatabaseTarget database_;
+    std::optional<PostgresSchema> postgres_;
     std::atomic<bool> stopping_{false};
     std::atomic<bool> loop_started_{false};
     std::atomic_flag shutdown_queued_;

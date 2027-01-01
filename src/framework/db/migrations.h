@@ -2,6 +2,7 @@
 
 #include "database_backend.h"
 
+#include <map>
 #include <optional>
 #include <span>
 
@@ -61,6 +62,7 @@ struct SqlMigrationPolicy {
     bool scratch = false;
     bool logical_baseline = false;
     bool reconcile_history = false;
+    std::map<std::string, std::map<std::string, std::string>> artifacts;
 };
 
 std::string migration_checksum(std::string_view contents);

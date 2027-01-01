@@ -357,7 +357,7 @@ TEST_CASE("SQLite rebuild rejects values with the wrong storage type",
                 co_await db.rebuild_sqlite_table(
                     "migration_posts",
                     R"("title" INTEGER NOT NULL, "id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, )"
-                    R"("deleted_at" TEXT, "created_at" TEXT, "updated_at" TEXT)");
+                    R"("deleted_at" DATETIME, "created_at" DATETIME, "updated_at" DATETIME)");
             },
             true},
     };

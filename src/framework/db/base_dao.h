@@ -670,7 +670,11 @@ class BaseDao {
     template <typename T> static auto own_argument(T&& value) {
         using Argument = std::remove_cvref_t<T>;
         using Scalar = typename detail::Nullable<Argument>::Type;
-        if constexpr (std::is_scoped_enum_v<Argument>) {
+        if constexpr (std::same_as<Argument, float>)
+            return static_cast<double>(value);
+        else if constexpr (std::same_as<Argument, std::optional<float>>)
+            return value ? std::optional<double>{*value} : std::nullopt;
+        else if constexpr (std::is_scoped_enum_v<Argument>) {
             return std::string(detail::enum_label(value));
         } else if constexpr (std::is_scoped_enum_v<Scalar>) {
             return value
@@ -710,7 +714,7 @@ class BaseDao {
     DatabaseBackendPtr database_;
     std::string table_name_, table_, key_, select_, insert_, update_;
     std::vector<DatabaseColumn> schema_;
-    std::vector<std::string> optional_columns_;
+    std::vector<std::pair<std::string, std::string>> optional_columns_;
     std::string required_projection_;
 };
 

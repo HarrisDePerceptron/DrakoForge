@@ -22,7 +22,7 @@ TEST_CASE(
 
     const auto database = test_support::open_fixture_database();
     const auto& client = database->client();
-    client->execSqlSync("CREATE TABLE indexed_records (id bigint PRIMARY KEY, "
+    client->execSqlSync("CREATE TABLE indexed_records (id integer PRIMARY KEY, "
                         "category text NOT NULL, obsolete text)");
     client->execSqlSync("INSERT INTO indexed_records VALUES (7, 'original')");
 
