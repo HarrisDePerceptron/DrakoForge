@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <queue>
@@ -54,7 +55,7 @@ class Workers {
     }
 
     template <class Work> auto run_blocking(Work work) {
-        return Awaiter<Work>{*this, std::move(work), std::nullopt, {}};
+        return Awaiter<Work>{*this, std::move(work)};
     }
 
     void stop() {
@@ -69,39 +70,58 @@ class Workers {
     }
 
   private:
-    template <class Work> struct Awaiter {
-        Workers& workers;
+    template <class Work> struct Job {
+        explicit Job(Work callable) : work(std::move(callable)) {}
         Work work;
         using Result = std::invoke_result_t<Work&>;
         std::optional<
             std::conditional_t<std::is_void_v<Result>, std::monostate, Result>>
             result;
         std::exception_ptr error;
+    };
 
-        bool await_ready() const noexcept { return false; }
+    template <class Work> struct Awaiter {
+        Awaiter(Workers& pool, Work callable)
+            : workers(pool),
+              job(std::make_shared<Job<Work>>(std::move(callable))) {}
+        Awaiter(const Awaiter&) = delete;
+        Awaiter(Awaiter&&) noexcept = default;
+
+        Workers& workers;
+        std::shared_ptr<Job<Work>> job;
+        using Result = typename Job<Work>::Result;
+
+        static constexpr auto await_ready() noexcept -> bool { return false; }
 
         void await_suspend(std::coroutine_handle<> continuation) {
             auto* loop = trantor::EventLoop::getEventLoopOfCurrentThread();
             if (!loop)
                 throw std::logic_error("worker await requires an event loop");
-            workers.enqueue([this, loop, continuation] {
+            // Work can finish after the awaiting frame has been discarded.
+            // Only the event loop may destroy or resume a suspended frame.
+            workers.enqueue([state = job, loop, continuation]() mutable {
                 try {
                     if constexpr (std::is_void_v<Result>)
-                        std::invoke(work);
+                        std::invoke(state->work);
                     else
-                        result.emplace(std::invoke(work));
+                        state->result.emplace(std::invoke(state->work));
                 } catch (...) {
-                    error = std::current_exception();
+                    state->error = std::current_exception();
                 }
-                loop->queueInLoop([continuation] { continuation.resume(); });
+                const std::weak_ptr<Job<Work>> waiting = state;
+                state.reset();
+                loop->queueInLoop([waiting, continuation] {
+                    if (const auto alive = waiting.lock())
+                        continuation.resume();
+                });
             });
         }
 
         auto await_resume() {
-            if (error)
-                std::rethrow_exception(error);
+            if (job->error)
+                std::rethrow_exception(job->error);
             if constexpr (!std::is_void_v<Result>)
-                return std::move(*result);
+                return std::move(*job->result);
         }
     };
 

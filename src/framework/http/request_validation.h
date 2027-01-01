@@ -17,8 +17,8 @@ class AuthenticationRequired : public std::runtime_error {
 class RequestValidationError : public std::runtime_error {
   public:
     explicit RequestValidationError(std::string message,
-                                    ApiErrorFields fields = {})
-        : std::runtime_error(std::move(message)), fields(std::move(fields)) {}
+                                    ApiErrorFields details = {})
+        : std::runtime_error(std::move(message)), fields(std::move(details)) {}
 
     const ApiErrorFields fields;
 };

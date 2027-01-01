@@ -1,5 +1,7 @@
 #include "database_setup.h"
 
+#include <algorithm>
+#include <iterator>
 #include <iostream>
 #include <print>
 #include <unistd.h>
@@ -16,7 +18,7 @@ DatabaseTarget::startup_mode(std::optional<bool> migrate_on_startup) const {
 }
 
 drogon::Task<MigrationResult>
-prepare_managed_database(DatabaseTarget target, const ManagedSchema& schema,
+prepare_managed_database(DatabaseTarget target, ManagedSchema schema,
                          MigrationMode mode,
                          std::filesystem::path source_migrations,
                          std::optional<std::vector<std::string>> approved) {
@@ -61,23 +63,25 @@ prepare_managed_database(DatabaseTarget target, const ManagedSchema& schema,
         co_return result;
     }
 
-    auto database =
+    auto database = co_await (
         target.postgres_connection.empty()
-            ? co_await open_sqlite_database(std::move(target.sqlite_path))
-            : co_await open_postgres_database(
-                  std::move(target.postgres_connection));
+            ? open_sqlite_database(std::move(target.sqlite_path))
+            : open_postgres_database(std::move(target.postgres_connection)));
 
     std::vector<TableSchema> tables;
     tables.reserve(schema.tables.size());
-    for (const auto make_table : schema.tables)
-        tables.push_back(make_table(database));
-    if (!schema.uses_sql())
+    std::ranges::transform(
+        schema.tables, std::back_inserter(tables),
+        [&](const auto& make_table) { return make_table(database); });
+    if (!schema.uses_sql()) {
         co_return co_await prepare_database(
             std::move(database), std::move(tables), schema.migrations, mode);
-    auto batch = generate ? co_await generate_local_sql_migrations(
-                                source_migrations, schema.files, tables,
-                                postgres, database)
-                          : load_sql_migrations(schema.files, postgres);
+    }
+    auto batch =
+        generate
+            ? (co_await generate_local_sql_migrations(
+                  source_migrations, schema.files, tables, postgres, database))
+            : load_sql_migrations(schema.files, postgres);
     if (mode == MigrationMode::adopt) {
         co_await reconcile_local_sql_history(batch, tables);
         mode = MigrationMode::apply;
@@ -94,11 +98,21 @@ int run_migration_command(DatabaseTarget target, const ManagedSchema& schema,
     thread.run();
 
     const auto run = [&](MigrationMode requested,
-                         std::optional<std::vector<std::string>> approved)
-        -> drogon::Task<MigrationResult> {
-        co_await drogon::switchThreadCoro(thread.getLoop());
-        co_return co_await prepare_managed_database(target, schema, requested,
-                                                    {}, std::move(approved));
+                         std::optional<std::vector<std::string>> approved) {
+        const auto execute =
+            [](std::reference_wrapper<trantor::EventLoopThread> thread_arg,
+               decltype(std::ref(target)) target_arg,
+               decltype(std::ref(schema)) schema_arg,
+               decltype(requested) requested_arg,
+               decltype(approved) approved_arg) static
+            -> drogon::Task<MigrationResult> {
+            co_await drogon::switchThreadCoro(thread_arg.get().getLoop());
+            co_return co_await prepare_managed_database(
+                target_arg.get(), schema_arg.get(), requested_arg, {},
+                std::move(approved_arg));
+        };
+        return execute(std::ref(thread), std::ref(target), std::ref(schema),
+                       requested, std::move(approved));
     };
     const auto print = [](const MigrationReport& report) {
         if (report.current())
@@ -121,10 +135,15 @@ int run_migration_command(DatabaseTarget target, const ManagedSchema& schema,
             if (target.postgres_connection.empty()) {
                 std::println("Database: {}", target.sqlite_path.string());
             } else {
-                const auto identify = [&]() -> drogon::Task<std::string> {
-                    co_await drogon::switchThreadCoro(thread.getLoop());
+                const auto identify =
+                    [](std::reference_wrapper<trantor::EventLoopThread>
+                           thread_arg,
+                       decltype(std::ref(target)) target_arg) static
+                    -> drogon::Task<std::string> {
+                    co_await drogon::switchThreadCoro(
+                        thread_arg.get().getLoop());
                     const auto database = co_await open_postgres_database(
-                        target.postgres_connection);
+                        target_arg.get().postgres_connection);
                     const auto rows = co_await detail::execute_on(
                         database->client(),
                         "SELECT current_database(), current_schema()");
@@ -135,7 +154,8 @@ int run_migration_command(DatabaseTarget target, const ManagedSchema& schema,
                         rows[0][1].as<std::string>();
                 };
                 std::println("PostgreSQL database/schema: {}",
-                             drogon::sync_wait(identify()));
+                             drogon::sync_wait(
+                                 identify(std::ref(thread), std::ref(target))));
             }
             print(preview.report);
             if (!yes) {

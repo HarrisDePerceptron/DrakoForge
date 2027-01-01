@@ -3,7 +3,6 @@
 
 #include <glaze/glaze.hpp>
 #include <glaze/json/generic.hpp>
-#define JWT_DISABLE_PICOJSON
 #include <jwt-cpp/jwt.h>
 #include <sodium.h>
 

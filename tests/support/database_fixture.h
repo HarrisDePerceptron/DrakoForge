@@ -28,8 +28,8 @@ inline std::string fixture_sql(std::string_view sql) {
     return result;
 }
 
-inline drogon::Task<DatabaseBackendPtr> open_fixture_database_async(
-    const std::filesystem::path& sqlite_path = ":memory:") {
+inline drogon::Task<DatabaseBackendPtr>
+open_fixture_database_async(std::filesystem::path sqlite_path = ":memory:") {
     const auto* connection = std::getenv("TEST_POSTGRES_CONNECTION");
     if (!connection || !*connection)
         co_return co_await open_sqlite_database(sqlite_path);
@@ -47,7 +47,7 @@ inline drogon::Task<DatabaseBackendPtr> open_fixture_database_async(
 }
 
 inline DatabaseBackendPtr
-open_fixture_database(const std::filesystem::path& sqlite_path = ":memory:") {
+open_fixture_database(std::filesystem::path sqlite_path = ":memory:") {
     return drogon::sync_wait(open_fixture_database_async(sqlite_path));
 }
 

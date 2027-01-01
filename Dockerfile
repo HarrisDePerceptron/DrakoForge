@@ -19,7 +19,7 @@ RUN cp public/demo.css /tmp/committed-demo.css \
 FROM gcc:16.2.0-trixie@sha256:b560ecf8f694944afa8137ba7462a73f75bb799880535fcd7e0dfc890ba8b27a AS toolchain
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        autoconf automake clang-format cmake libncurses-dev libreadline-dev \
+        autoconf automake clang-format clang-tidy cppcheck cmake libncurses-dev libreadline-dev \
         libtool ninja-build pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
@@ -72,14 +72,14 @@ RUN printf '%s\n' 'http1.1' 'retry = 3' 'retry-all-errors' > /root/.curlrc \
 FROM dependency-base AS dependency-setup
 ARG TARGETARCH
 ARG XMAKE_VERBOSE=0
-COPY xmake.lua xmake-requires.lock ./
+COPY xmake.lua xmake-hardening.lua xmake-requires.lock ./
 COPY src/framework/xmake/ ./src/framework/xmake/
 RUN --mount=type=cache,id=drakoforge-xmake-downloads-${TARGETARCH},target=/root/.xmake/cache/packages,sharing=locked \
     --mount=type=cache,id=drakoforge-xmake-installed-${GCC_VERSION}-${TARGETARCH}-postgresql-${ENABLE_POSTGRESQL},target=/root/.xmake/packages,sharing=locked \
     set --; \
     if [ "$XMAKE_VERBOSE" = 1 ]; then set -- -v; fi; \
     touch /tmp/xmake-config-start \
-    && (xmake f "$@" -y -m release --toolchain=gcc --postgresql="$ENABLE_POSTGRESQL" || { \
+    && (xmake f "$@" -y -m release --toolchain=gcc --clang_tidy=y --cppcheck=y --warnings_as_errors=y --postgresql="$ENABLE_POSTGRESQL" || { \
         result=$?; \
         find /root/.xmake/cache/packages -type f -path '*/installdir.failed/logs/install.txt' \
             -newer /tmp/xmake-config-start -exec sh -c ' \
@@ -106,7 +106,7 @@ COPY --from=dependencies /work/xmake-requires.lock /
 FROM dependencies AS build
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /work/node_modules ./node_modules
-COPY package.json package-lock.json .clang-format ./
+COPY package.json package-lock.json .clang-format .clang-tidy .cppcheck-suppressions ./
 COPY docs ./docs
 COPY scripts/build_docs.mjs ./scripts/build_docs.mjs
 COPY src ./src
@@ -125,6 +125,12 @@ FROM build AS test-build
 COPY tests ./tests
 RUN xmake build -j2 app_tests \
     && xmake build -j2 app_e2e_tests
+
+FROM test-build AS test-sanitizers
+RUN xmake f -y -m debug --toolchain=gcc --postgresql=n --sanitizers=y --lto=n \
+        --warnings_as_errors=y --clang_tidy=y --cppcheck=y \
+    && xmake build -j2 -a \
+    && xmake test --output-on-failure
 
 FROM test-build AS test-sqlite
 RUN xmake test --output-on-failure

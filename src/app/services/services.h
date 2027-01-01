@@ -24,6 +24,7 @@ struct Services {
 };
 
 inline drogon::Task<std::shared_ptr<Services>>
+// Startup awaits initialization before releasing the prepared state.
 initialize_services(Daos daos, const Config& config,
                     const ServerRuntime& runtime) {
     auto list_service =

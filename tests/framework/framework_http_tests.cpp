@@ -3,10 +3,28 @@
 #include "framework/auth/auth.h"
 #include "framework/http/json_response.h"
 
+#include "framework/http/route_paths.h"
+
 #include <catch2/catch_test_macros.hpp>
 
 using namespace APP_NAMESPACE;
 using namespace http_test;
+
+static_assert(APP_NAMESPACE::detail::valid_route_path("/books/{1}"));
+static_assert(!APP_NAMESPACE::detail::valid_route_path("/books/{01}"));
+static_assert(!APP_NAMESPACE::detail::valid_route_path("/books/{x}"));
+static_assert(!APP_NAMESPACE::detail::valid_route_path("/books/bad path"));
+
+TEST_CASE("HTTP fixture respects the bounds of borrowed paths", "[http]") {
+    const FixtureClient client("");
+    static constexpr std::string_view path = "x/fixture/separate/42/extra";
+    check_reply(client.get(path.substr(1, path.find("/extra") - 1)), 200);
+    static constexpr char busy[]{'/', 'b', 'u', 's', 'y'};
+    check_reply(
+        FixtureClient("/exceptions").get(std::string_view(busy, sizeof busy)),
+        503);
+    check_reply(FixtureClient("/exceptions/busy").get({}), 503);
+}
 
 TEST_CASE("A bound PATCH route retains its prefix and receives both path "
           "arguments in order",
@@ -76,6 +94,15 @@ TEST_CASE("Callable route middleware sees path arguments and runs after Auth",
         "middleware-42-ready");
     check_reply(caller.get(path + "first/42/ready"), 403);
     check_reply(caller.get(path + "second/42/blocked"), 400);
+}
+
+TEST_CASE("Suspending middleware retains each concurrent request and its path",
+          "[http][coroutine]") {
+    const auto caller = FixtureClient::member();
+    auto first = caller.get_async("/fixture/callable/first/41/alpha");
+    auto second = caller.get_async("/fixture/callable/second/42/beta");
+    CHECK(check_reply(second.get(), 200)[0].asString() == "middleware-42-beta");
+    CHECK(check_reply(first.get(), 200)[0].asString() == "middleware-41-alpha");
 }
 
 TEST_CASE("The exception hook returns a 503 for a busy worker pool", "[http]") {

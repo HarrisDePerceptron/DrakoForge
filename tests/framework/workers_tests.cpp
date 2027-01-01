@@ -18,13 +18,19 @@ TEST_CASE("Blocking work runs off-loop and resumes on its calling thread",
           "[workers]") {
     Workers workers;
     std::thread::id caller, worker, resumed;
-    const auto run = [&]() -> drogon::Task<> {
-        caller = std::this_thread::get_id();
-        co_await workers.run_blocking(
-            [&worker] { worker = std::this_thread::get_id(); });
-        resumed = std::this_thread::get_id();
+    const auto run =
+        [](std::reference_wrapper<Workers> workers_arg,
+           std::reference_wrapper<std::thread::id> worker_arg,
+           std::reference_wrapper<std::thread::id> caller_arg,
+           std::reference_wrapper<std::thread::id> resumed_arg) static
+        -> drogon::Task<> {
+        caller_arg.get() = std::this_thread::get_id();
+        co_await workers_arg.get().run_blocking(
+            [worker_arg] { worker_arg.get() = std::this_thread::get_id(); });
+        resumed_arg.get() = std::this_thread::get_id();
     };
-    run_on_event_loop(run());
+    run_on_event_loop(run(std::ref(workers), std::ref(worker), std::ref(caller),
+                          std::ref(resumed)));
     CHECK(worker != std::thread::id{});
     CHECK(worker != caller);
     CHECK(resumed == caller);
@@ -33,24 +39,26 @@ TEST_CASE("Blocking work runs off-loop and resumes on its calling thread",
 TEST_CASE("Blocking work accepts a move-only callable and result",
           "[workers]") {
     Workers workers;
-    const auto run = [&]() -> drogon::Task<int> {
-        auto result = co_await workers.run_blocking(
+    const auto run = [](std::reference_wrapper<Workers> workers_arg) static
+        -> drogon::Task<int> {
+        auto result = co_await workers_arg.get().run_blocking(
             [value = std::make_unique<int>(42)]() mutable {
                 return std::move(value);
             });
         co_return *result;
     };
-    CHECK(run_on_event_loop(run()) == 42);
+    CHECK(run_on_event_loop(run(std::ref(workers))) == 42);
 }
 
 TEST_CASE("A blocking job exception reaches the awaiting coroutine",
           "[workers]") {
     Workers workers;
-    const auto run = [&]() -> drogon::Task<> {
-        co_await workers.run_blocking(
+    const auto run = [](std::reference_wrapper<Workers> workers_arg) static
+        -> drogon::Task<> {
+        co_await workers_arg.get().run_blocking(
             [] { throw std::runtime_error("job failed"); });
     };
-    CHECK_THROWS_WITH(run_on_event_loop(run()), "job failed");
+    CHECK_THROWS_WITH(run_on_event_loop(run(std::ref(workers))), "job failed");
 }
 
 TEST_CASE("Workers enforce configured running and waiting limits",
@@ -64,19 +72,26 @@ TEST_CASE("Workers enforce configured running and waiting limits",
     thread.run();
 
     const auto submit = [&](std::promise<int>& done, auto work) {
-        thread.getLoop()->queueInLoop(
-            [&workers, &done, work = std::move(work)]() mutable {
-                drogon::async_run(
-                    [&workers, &done,
-                     work = std::move(work)]() mutable -> drogon::Task<> {
-                        try {
-                            done.set_value(
-                                co_await workers.run_blocking(std::move(work)));
-                        } catch (...) {
-                            done.set_exception(std::current_exception());
-                        }
-                    });
+        thread.getLoop()->queueInLoop([&workers, &done,
+                                       work = std::move(work)]() mutable {
+            drogon::async_run([&workers, &done,
+                               work = std::move(work)]() mutable {
+                const auto execute =
+                    [](std::reference_wrapper<Workers> workers_arg,
+                       decltype(std::ref(done)) done_arg,
+                       decltype(work) work_arg) static -> drogon::Task<> {
+                    try {
+                        done_arg.get().set_value(
+                            co_await workers_arg.get().run_blocking(
+                                std::move(work_arg)));
+                    } catch (...) {
+                        done_arg.get().set_exception(std::current_exception());
+                    }
+                };
+                return execute(std::ref(workers), std::ref(done),
+                               std::move(work));
             });
+        });
     };
 
     submit(first, [&] {

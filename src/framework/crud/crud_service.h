@@ -48,13 +48,23 @@ template <typename Dao, typename... Options> class CrudService {
     virtual drogon::Task<Response> create(Create input) const {
         this->validate_create(input);
         std::optional<Response> result;
-        co_await dao_.transaction([&](DaoTransaction& tx) -> drogon::Task<> {
-            const auto id =
-                co_await dao_.create(tx, Policy::make_record(std::move(input)));
-            const auto row = co_await dao_.find_by_id(tx, id).collect();
-            if (!row)
-                throw std::logic_error("Created row could not be read");
-            result.emplace(Policy::to_response(*row));
+        co_await dao_.transaction([&](DaoTransaction& tx) {
+            const auto execute =
+                [](decltype(this) self,
+                   std::reference_wrapper<const DaoTransaction> tx_arg,
+                   decltype(input) input_arg,
+                   std::reference_wrapper<std::optional<Response>>
+                       result_arg) static -> drogon::Task<> {
+                const auto id = co_await self->dao_.create(
+                    tx_arg.get(), Policy::make_record(std::move(input_arg)));
+                const auto row =
+                    co_await self->dao_.find_by_id(tx_arg.get(), id).collect();
+                if (!row)
+                    throw std::logic_error("Created row could not be read");
+                result_arg.get().emplace(Policy::to_response(*row));
+            };
+            return execute(this, std::ref(tx), std::move(input),
+                           std::ref(result));
         });
         co_return std::move(result).value();
     }
@@ -63,17 +73,29 @@ template <typename Dao, typename... Options> class CrudService {
                                                         Patch input) const {
         this->validate_patch(input);
         std::optional<Response> result;
-        co_await dao_.transaction([&](DaoTransaction& tx) -> drogon::Task<> {
-            auto row = co_await dao_.find_by_id(tx, id).collect();
-            if (!row)
-                co_return;
-            Policy::apply_patch(*row, std::move(input));
-            if (!co_await dao_.update(tx, std::move(*row)))
-                throw std::logic_error("Patch target disappeared");
-            const auto updated = co_await dao_.find_by_id(tx, id).collect();
-            if (!updated)
-                throw std::logic_error("Updated row could not be read");
-            result.emplace(Policy::to_response(*updated));
+        co_await dao_.transaction([&](DaoTransaction& tx) {
+            const auto execute =
+                [](decltype(this) self,
+                   std::reference_wrapper<const DaoTransaction> tx_arg,
+                   decltype(id) id_arg, decltype(input) input_arg,
+                   std::reference_wrapper<std::optional<Response>>
+                       result_arg) static -> drogon::Task<> {
+                auto row = co_await self->dao_.find_by_id(tx_arg.get(), id_arg)
+                               .collect();
+                if (!row)
+                    co_return;
+                Policy::apply_patch(*row, std::move(input_arg));
+                if (!co_await self->dao_.update(tx_arg.get(), std::move(*row)))
+                    throw std::logic_error("Patch target disappeared");
+                const auto updated =
+                    co_await self->dao_.find_by_id(tx_arg.get(), id_arg)
+                        .collect();
+                if (!updated)
+                    throw std::logic_error("Updated row could not be read");
+                result_arg.get().emplace(Policy::to_response(*updated));
+            };
+            return execute(this, std::ref(tx), id, std::move(input),
+                           std::ref(result));
         });
         co_return result;
     }

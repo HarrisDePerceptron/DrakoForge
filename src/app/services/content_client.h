@@ -12,9 +12,9 @@
 namespace APP_NAMESPACE {
 
 struct Content {
-    std::int64_t id;
+    std::int64_t id{};
     std::string title;
-    bool completed;
+    bool completed{};
 };
 
 enum class ContentError { timeout, upstream };

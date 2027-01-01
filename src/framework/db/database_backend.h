@@ -191,9 +191,8 @@ void bind_argument(drogon::orm::internal::SqlBinder& binder,
 }
 
 template <typename... Args>
-drogon::Task<drogon::orm::Result>
-execute_on(const drogon::orm::DbClientPtr& client, std::string sql,
-           Args... args) {
+drogon::Task<drogon::orm::Result> execute_on(drogon::orm::DbClientPtr client,
+                                             std::string sql, Args... args) {
     auto binder = *client << sql;
     (bind_argument(binder, client->type(), args), ...);
     co_return co_await await_query(
@@ -201,7 +200,7 @@ execute_on(const drogon::orm::DbClientPtr& client, std::string sql,
 }
 
 inline drogon::Task<drogon::orm::Result>
-execute_bound_on(const drogon::orm::DbClientPtr& client, std::string sql,
+execute_bound_on(drogon::orm::DbClientPtr client, std::string sql,
                  std::vector<QueryValue> values) {
     auto binder = *client << sql;
     for (const auto& value : values) {

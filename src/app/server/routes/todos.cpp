@@ -20,6 +20,7 @@ namespace {
 
 using namespace drogon;
 
+// The awaiting route owns the service and its DAO for this call.
 Task<UserRecord::Id> require_todo_owner(const UserService& users,
                                         const HttpRequest& request) {
     const auto owner = co_await users.find_id(get_current_username(request));
@@ -31,19 +32,25 @@ Task<UserRecord::Id> require_todo_owner(const UserService& users,
 template <typename Service>
 auto require_record_owner(std::shared_ptr<const UserService> users,
                           std::shared_ptr<const Service> service) {
-    return [users = std::move(users), service = std::move(service)](
-               const HttpRequestPtr& request) -> Task<HttpResponsePtr> {
-        const auto& path = request->getRoutingParameters();
-        if (path.empty())
+    return [users = std::move(users),
+            service = std::move(service)](const HttpRequestPtr& request) {
+        const auto execute =
+            [](decltype(users) users_arg, decltype(service) service_arg,
+               HttpRequestPtr request_arg) static -> Task<HttpResponsePtr> {
+            const auto& path = request_arg->getRoutingParameters();
+            if (path.empty())
+                co_return nullptr;
+
+            const auto id = parse_crud_integer<TodoList::Id>(path.front());
+            const auto owner =
+                co_await require_todo_owner(*users_arg, *request_arg);
+            if (!co_await service_arg->owns(owner, id))
+                co_return api_error(*request_arg, k404NotFound, "NOT_FOUND",
+                                    "Resource not found.");
+
             co_return nullptr;
-
-        const auto id = parse_crud_integer<TodoList::Id>(path.front());
-        const auto owner = co_await require_todo_owner(*users, *request);
-        if (!co_await service->owns(owner, id))
-            co_return api_error(*request, k404NotFound, "NOT_FOUND",
-                                "Resource not found.");
-
-        co_return nullptr;
+        };
+        return execute(users, service, request);
     };
 }
 
@@ -114,8 +121,7 @@ list_user_todos(std::shared_ptr<const UserService> users,
     co_return std::move(lists);
 }
 
-Task<HttpResponsePtr> todo_page(const std::string& asset_prefix,
-                                HttpRequestPtr) {
+Task<HttpResponsePtr> todo_page(std::string asset_prefix, HttpRequestPtr) {
     HttpViewData data;
     data.insert("public_url_prefix", asset_prefix);
     co_return HttpResponse::newHttpViewResponse("AppViews::todos", data);

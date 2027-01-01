@@ -244,8 +244,7 @@ class CrudRouter : public std::enable_shared_from_this<CrudRouter<Service>> {
     }
 
     drogon::Task<drogon::HttpResponsePtr>
-    dispatch(const drogon::HttpRequestPtr& request,
-             std::optional<std::string> id,
+    dispatch(drogon::HttpRequestPtr request, std::optional<std::string> id,
              std::span<const detail::RouteMiddleware> middleware) const {
         using namespace drogon;
         const auto method = request->method();

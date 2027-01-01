@@ -43,7 +43,7 @@ struct RequiredFields {
 
 struct NumericFields {
     static constexpr auto table_name = OriginalFields::table_name;
-    std::int64_t title;
+    std::int64_t title{};
 };
 
 struct CommentFields {

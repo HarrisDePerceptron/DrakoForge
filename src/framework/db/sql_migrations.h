@@ -4,6 +4,10 @@
 
 namespace APP_NAMESPACE {
 
+namespace detail {
+std::string render_postgres_baseline(const std::vector<TableSchema>& tables);
+}
+
 struct MigrationFile {
     std::string_view name;
     std::string_view contents;
@@ -18,7 +22,7 @@ SqlMigrationBatch load_sql_migrations(std::span<const MigrationFile> files,
                                       bool postgres);
 
 drogon::Task<SqlMigrationBatch>
-generate_local_sql_migrations(const std::filesystem::path& directory,
+generate_local_sql_migrations(std::filesystem::path directory,
                               std::span<const MigrationFile> embedded,
                               const std::vector<TableSchema>& tables,
                               bool postgres, DatabaseBackendPtr target = {});

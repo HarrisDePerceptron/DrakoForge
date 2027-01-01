@@ -69,22 +69,27 @@ TEST_CASE("Base DAO provides asynchronous CRUD and bound SQL", "[users]") {
 
     trantor::EventLoopThread thread;
     thread.run();
-    const auto check_loop = [&]() -> drogon::Task<std::pair<bool, bool>> {
-        auto* loop = thread.getLoop();
+    const auto check_loop =
+        [](std::reference_wrapper<trantor::EventLoopThread> thread_arg,
+           decltype(std::ref(users)) users_arg) static
+        -> drogon::Task<std::pair<bool, bool>> {
+        auto* loop = thread_arg.get().getLoop();
         co_await drogon::switchThreadCoro(loop);
-        const auto result = co_await users.execute_sql(
+        const auto result = co_await users_arg.get().execute_sql(
             test_support::fixture_sql(
                 "SELECT username FROM users WHERE username = ?"),
             "alice");
         const bool success = result.size() == 1 && loop->isInLoopThread();
         try {
-            co_await users.execute_sql("SELECT missing_column FROM users");
+            co_await users_arg.get().execute_sql(
+                "SELECT missing_column FROM users");
         } catch (const std::exception&) {
             co_return std::pair{success, loop->isInLoopThread()};
         }
         co_return std::pair{success, false};
     };
-    const auto [success, error] = drogon::sync_wait(check_loop());
+    const auto [success, error] =
+        drogon::sync_wait(check_loop(std::ref(thread), std::ref(users)));
     CHECK(success);
     CHECK(error);
     CHECK(drogon::sync_wait(users.delete_by_id(alice_id)));

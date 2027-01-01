@@ -100,11 +100,19 @@ auto BaseDao<Record, Derived, options>::create_batch(
     if (records.empty())
         co_return ids;
     ids.reserve(records.size());
-    co_await write_batch(
-        tx, [&](const DaoTransaction& batch_tx) -> drogon::Task<> {
-            for (auto& record : records)
-                ids.push_back(co_await create(batch_tx, std::move(record)));
-        });
+    co_await write_batch(tx, [&](const DaoTransaction& batch_tx) {
+        const auto execute =
+            [](decltype(this) self,
+               std::reference_wrapper<const DaoTransaction> batch_tx_arg,
+               decltype(std::ref(records)) records_arg,
+               decltype(std::ref(ids)) ids_arg) static -> drogon::Task<> {
+            for (auto& record : records_arg.get())
+                ids_arg.get().push_back(co_await self->create(
+                    batch_tx_arg.get(), std::move(record)));
+        };
+        return execute(this, std::ref(batch_tx), std::ref(records),
+                       std::ref(ids));
+    });
     co_return ids;
 }
 
@@ -115,13 +123,20 @@ auto BaseDao<Record, Derived, options>::update_batch(
     if (records.empty())
         co_return true;
     try {
-        co_await write_batch(
-            tx, [&](const DaoTransaction& batch_tx) -> drogon::Task<> {
-                for (auto& record : records) {
-                    if (!co_await update(batch_tx, std::move(record)))
+        co_await write_batch(tx, [&](const DaoTransaction& batch_tx) {
+            const auto execute =
+                [](decltype(this) self,
+                   std::reference_wrapper<const DaoTransaction> batch_tx_arg,
+                   decltype(std::ref(
+                       records)) records_arg) static -> drogon::Task<> {
+                for (auto& record : records_arg.get()) {
+                    if (!co_await self->update(batch_tx_arg.get(),
+                                               std::move(record)))
                         throw UnmatchedBulkUpdate{};
                 }
-            });
+            };
+            return execute(this, std::ref(batch_tx), std::ref(records));
+        });
     } catch (const UnmatchedBulkUpdate&) {
         co_return false;
     }
@@ -136,16 +151,26 @@ auto BaseDao<Record, Derived, options>::delete_batch(TransactionScope tx,
     std::int64_t changed = 0;
     if (ids.empty())
         co_return changed;
-    co_await write_batch(
-        tx, [&](const DaoTransaction& batch_tx) -> drogon::Task<> {
-            for (auto& id : ids) {
+    co_await write_batch(tx, [&](const DaoTransaction& batch_tx) {
+        const auto execute =
+            [](decltype(this) self,
+               std::reference_wrapper<const DaoTransaction> batch_tx_arg,
+               decltype(std::ref(ids)) ids_arg, decltype(soft) soft_arg,
+               decltype(std::ref(
+                   changed)) changed_arg) static -> drogon::Task<> {
+            for (auto& id : ids_arg.get()) {
                 const auto deleted =
-                    soft ? co_await soft_delete_by_id(batch_tx, std::move(id))
-                         : co_await delete_by_id(batch_tx, std::move(id));
+                    co_await (soft_arg ? self->soft_delete_by_id(
+                                             batch_tx_arg.get(), std::move(id))
+                                       : self->delete_by_id(batch_tx_arg.get(),
+                                                            std::move(id)));
                 if (deleted)
-                    ++changed;
+                    ++changed_arg.get();
             }
-        });
+        };
+        return execute(this, std::ref(batch_tx), std::ref(ids), soft,
+                       std::ref(changed));
+    });
     co_return changed;
 }
 

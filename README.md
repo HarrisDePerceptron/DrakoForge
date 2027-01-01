@@ -109,8 +109,13 @@ The response includes these fields along with paging and request metadata.
 
 ### Native
 
+Debug builds enable ASan, UBSan and static analysis. Release builds use
+`-O3` and LTO. Both treat compiler warnings as errors. See the
+[build options](docs/10_Development.md#build-policy) for installation and
+independent analyzer switches.
+
 Install Xmake, a C++26 toolchain with `std::println` support, `clang-format`
-(or Xcode's formatter on macOS), and Node.js with npm. The default build uses
+(or Xcode's formatter on macOS), clang-tidy, Cppcheck, and Node.js with npm. The default build uses
 SQLite. See the [experimental PostgreSQL build instructions](docs/10_Development.md#postgresql-integration-tests)
 for the opt-in configuration. The first build needs network access or cached
 dependencies.

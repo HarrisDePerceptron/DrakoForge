@@ -4,6 +4,7 @@
 
 #include <drogon/HttpTypes.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <string_view>
@@ -52,15 +53,12 @@ constexpr bool valid_route_path(std::string_view path,
             segment.remove_suffix(1);
             if (segment.empty() || segment.front() == '0')
                 return false;
-            for (char value : segment) {
-                if (value < '0' || value > '9')
-                    return false;
-            }
-        } else {
-            for (char value : segment) {
-                if (!is_literal_char(value))
-                    return false;
-            }
+            if (!std::ranges::all_of(segment, [](const char value) {
+                    return value >= '0' && value <= '9';
+                }))
+                return false;
+        } else if (!std::ranges::all_of(segment, is_literal_char)) {
+            return false;
         }
     }
     return true;

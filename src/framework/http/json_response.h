@@ -33,7 +33,7 @@ struct ApiError {
 };
 
 template <typename T> struct ApiResponse {
-    bool success;
+    bool success{};
     std::optional<std::vector<T>> data;
     std::optional<ApiError> error;
     ApiMeta meta;
@@ -41,7 +41,7 @@ template <typename T> struct ApiResponse {
 
 inline std::string api_request_id(const drogon::HttpRequest& request) {
     constexpr auto key = "app.requestId";
-    const auto attributes = request.attributes();
+    const auto& attributes = request.attributes();
     auto id = attributes->get<std::string>(key);
     if (id.empty()) {
         id = "req_" + random_hex<16>();

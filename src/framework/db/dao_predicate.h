@@ -29,7 +29,7 @@ template <auto member> struct DaoPredicate {
     using Value = typename DaoMember<decltype(member)>::Type;
     static constexpr auto name = glz::get_name<member>();
 
-    PredicateOp operation;
+    PredicateOp operation{PredicateOp::eq};
     std::vector<Value> values;
     bool negated = false;
 };

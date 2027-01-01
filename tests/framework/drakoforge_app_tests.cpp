@@ -43,6 +43,7 @@ drogon::Task<int> setup_daos(TestDao<1>, TestDao<3>) {
 }
 
 template <int Id>
+// Startup awaits initialization before releasing the prepared state.
 drogon::Task<int> setup_with_borrows(TestDao<1>, const TestConfig& config,
                                      const ServerRuntime& runtime, TestDao<Id>,
                                      TestDao<3>) {
@@ -77,7 +78,7 @@ using PreparedDatabaseInitializer = drogon::Task<int> (*)(
 static_assert(!HasAppSetup<PreparedDatabaseInitializer>);
 
 struct RouteServices {
-    int count;
+    int count{};
     std::unique_ptr<int> limit;
 };
 
@@ -123,8 +124,8 @@ TEST_CASE("A route group injects dependencies and invokes modules in order",
     const auto calls = std::make_shared<std::vector<int>>();
     struct Dependencies {
         std::shared_ptr<std::vector<int>> calls;
-        RouteServices values;
-        int count;
+        RouteServices values{};
+        int count{};
     };
     const Dependencies dependencies{calls, {99, std::make_unique<int>(17)}, 3};
 

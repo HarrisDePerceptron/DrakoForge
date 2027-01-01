@@ -34,7 +34,7 @@ struct SelectAll {};
 struct IncludeDeleted {};
 
 template <auto member> struct OrderBy {
-    SortDirection direction;
+    SortDirection direction{SortDirection::asc};
     bool case_insensitive = false;
 };
 struct TextSearch {
@@ -545,7 +545,7 @@ class BaseDao {
 
     struct FindOrder {
         std::string_view column;
-        SortDirection direction;
+        SortDirection direction{SortDirection::asc};
         bool case_insensitive = false;
     };
 
@@ -600,7 +600,7 @@ class BaseDao {
     }
 
     drogon::Task<std::map<Id, Record>>
-    read_foreign_batch(TransactionScope tx, const std::set<Id>& keys) const;
+    read_foreign_batch(TransactionScope tx, std::set<Id> keys) const;
 
     template <auto member, typename TargetDao>
     static drogon::Task<>

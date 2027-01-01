@@ -2,6 +2,9 @@
 !Dockerfile
 !.clang-format
 !xmake.lua
+!xmake-hardening.lua
+!.clang-tidy
+!.cppcheck-suppressions
 !xmake-requires.lock
 !package.json
 !package-lock.json

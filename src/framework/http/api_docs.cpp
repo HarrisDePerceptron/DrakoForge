@@ -9,7 +9,7 @@ Value schema_type(const char* type) {
     return value;
 }
 namespace {
-Value example(const Value& schema, std::string key = "") {
+auto example(const Value& schema, const std::string& key = {}) -> Value {
     if (schema.isMember("const"))
         return schema["const"];
     if (schema.isMember("anyOf"))
@@ -18,7 +18,7 @@ Value example(const Value& schema, std::string key = "") {
         return schema["enum"][0];
     if (schema["type"] == "object") {
         Value object(Json::objectValue);
-        for (auto& name : schema["properties"].getMemberNames())
+        for (const auto& name : schema["properties"].getMemberNames())
             object[name] = example(schema["properties"][name], name);
         return object;
     }
@@ -70,8 +70,8 @@ void media(Value& entry, const Value& schema) {
 }
 void add_operation(Value& spec, std::string path, Operation op) {
     Value operation;
-    auto parameter = [&](std::string name, std::string location, Value schema,
-                         bool required) {
+    auto parameter = [&](const std::string& name, const std::string& location,
+                         const Value& schema, bool required) {
         Value field;
         field["name"] = name;
         field["in"] = location;
@@ -191,7 +191,7 @@ void RouteTable::serve(ApiDocs options, bool live_test) {
             options.excluded.end())
             continue;
         if (!options.prefixes.empty() &&
-            !std::ranges::any_of(options.prefixes, [&](auto& prefix) {
+            !std::ranges::any_of(options.prefixes, [&](const auto& prefix) {
                 return route.path == prefix ||
                        route.path.starts_with(prefix + "/");
             }))

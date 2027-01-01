@@ -16,7 +16,7 @@
 namespace APP_NAMESPACE::test_support {
 
 struct SampleRow {
-    int count;
+    int count{};
     std::optional<std::string> label;
 };
 
@@ -123,27 +123,35 @@ TEST_CASE(
     const auto reviewers = drogon::sync_wait(IndexedDao::init(database));
     const auto posts = drogon::sync_wait(PostDao::init(database));
 
-    run_on_event_loop(
-        database->transaction([&](DaoTransaction& tx) -> drogon::Task<> {
+    run_on_event_loop(database->transaction([&](DaoTransaction& tx) {
+        const auto execute =
+            [](std::reference_wrapper<const DaoTransaction> tx_arg,
+               decltype(std::ref(users)) users_arg,
+               decltype(std::ref(posts)) posts_arg) static -> drogon::Task<> {
             for (int index = 0; index <= 500; ++index) {
                 const auto username = "author-" + std::to_string(index);
-                const auto author =
-                    co_await users.create(tx, {{username, "hash"}});
-                co_await posts.create(tx, {{username, author, {}}});
+                const auto author = co_await users_arg.get().create(
+                    tx_arg.get(), {{username, "hash"}});
+                co_await posts_arg.get().create(tx_arg.get(),
+                                                {{username, author, {}}});
             }
-            const auto page = (co_await posts.find(tx)
-                                   .limit(501)
-                                   .order_by<&PostRecord::id>()
-                                   .with_foreign<&PostRecord::author_id>(users)
-                                   .collect())
-                                  .items;
+            const auto page =
+                (co_await posts_arg.get()
+                     .find(tx_arg.get())
+                     .limit(501)
+                     .order_by<&PostRecord::id>()
+                     .with_foreign<&PostRecord::author_id>(users_arg.get())
+                     .collect())
+                    .items;
             REQUIRE(page.size() == 501);
             for (const auto& post : page) {
                 REQUIRE(post.author_id.value.record());
                 CHECK(post.author_id.value.record()->username.value ==
                       post.title);
             }
-        }));
+        };
+        return execute(std::ref(tx), std::ref(users), std::ref(posts));
+    }));
 }
 
 TEST_CASE("Foreign record fields enforce references and load related records "
@@ -520,49 +528,56 @@ TEST_CASE("A typed tuple filter includes earlier rows and breaks ties by ID in "
           "[users]") {
     const auto database = test_support::open_fixture_database(":memory:");
     const auto users = drogon::sync_wait(UserDao::init(database));
-    run_on_event_loop(database->transaction([&](DaoTransaction& tx)
-                                                -> drogon::Task<> {
-        const auto tied = co_await users.create(tx, {{"tied", "match"}});
-        const auto cursor = co_await users.create(tx, {{"cursor", "match"}});
-        const auto later_tie =
-            co_await users.create(tx, {{"later tie", "match"}});
-        const auto earlier = co_await users.create(tx, {{"earlier", "match"}});
-        const auto unrelated =
-            co_await users.create(tx, {{"unrelated", "other"}});
-        const auto stamp =
-            detail::parse_dao_date_time("2026-11-25T01:00:00.000Z");
-        co_await users.execute_sql(
-            tx,
-            test_support::fixture_sql(
-                "UPDATE users SET created_at = ? WHERE id IN (?, ?, ?)"),
-            stamp, tied, cursor, later_tie);
-        co_await users.execute_sql(
-            tx,
-            test_support::fixture_sql(
-                "UPDATE users SET created_at = ? WHERE id IN (?, ?)"),
-            stamp - std::chrono::seconds(1), earlier, unrelated);
-        const auto rows =
-            (co_await users.find(tx)
-                 .limit(5)
-                 .where<&UserRecord::password_hash>("match")
-                 .where(
-                     where_tuple_less<&UserRecord::created_at, &UserRecord::id>(
-                         stamp, cursor))
-                 .order_by<&UserRecord::created_at>(SortDirection::desc)
-                 .order_by<&UserRecord::id>(SortDirection::desc)
-                 .collect())
-                .items;
-        REQUIRE(rows.size() == 2);
-        CHECK(rows[0].id == tied);
-        CHECK(rows[1].id == earlier);
-        const auto count =
-            co_await users.count(tx)
-                .where<&UserRecord::password_hash>("match")
-                .where(
-                    where_tuple_less<&UserRecord::created_at, &UserRecord::id>(
-                        stamp, cursor))
-                .collect();
-        CHECK(count == 2);
+    run_on_event_loop(database->transaction([&](DaoTransaction& tx) {
+        const auto execute =
+            [](std::reference_wrapper<const DaoTransaction> tx_arg,
+               decltype(std::ref(users)) users_arg) static -> drogon::Task<> {
+            const auto tied = co_await users_arg.get().create(
+                tx_arg.get(), {{"tied", "match"}});
+            const auto cursor = co_await users_arg.get().create(
+                tx_arg.get(), {{"cursor", "match"}});
+            const auto later_tie = co_await users_arg.get().create(
+                tx_arg.get(), {{"later tie", "match"}});
+            const auto earlier = co_await users_arg.get().create(
+                tx_arg.get(), {{"earlier", "match"}});
+            const auto unrelated = co_await users_arg.get().create(
+                tx_arg.get(), {{"unrelated", "other"}});
+            const auto stamp =
+                detail::parse_dao_date_time("2026-11-25T01:00:00.000Z");
+            co_await users_arg.get().execute_sql(
+                tx_arg.get(),
+                test_support::fixture_sql(
+                    "UPDATE users SET created_at = ? WHERE id IN (?, ?, ?)"),
+                stamp, tied, cursor, later_tie);
+            co_await users_arg.get().execute_sql(
+                tx_arg.get(),
+                test_support::fixture_sql(
+                    "UPDATE users SET created_at = ? WHERE id IN (?, ?)"),
+                stamp - std::chrono::seconds(1), earlier, unrelated);
+            const auto rows =
+                (co_await users_arg.get()
+                     .find(tx_arg.get())
+                     .limit(5)
+                     .where<&UserRecord::password_hash>("match")
+                     .where(where_tuple_less<&UserRecord::created_at,
+                                             &UserRecord::id>(stamp, cursor))
+                     .order_by<&UserRecord::created_at>(SortDirection::desc)
+                     .order_by<&UserRecord::id>(SortDirection::desc)
+                     .collect())
+                    .items;
+            REQUIRE(rows.size() == 2);
+            CHECK(rows[0].id == tied);
+            CHECK(rows[1].id == earlier);
+            const auto count =
+                co_await users_arg.get()
+                    .count(tx_arg.get())
+                    .where<&UserRecord::password_hash>("match")
+                    .where(where_tuple_less<&UserRecord::created_at,
+                                            &UserRecord::id>(stamp, cursor))
+                    .collect();
+            CHECK(count == 2);
+        };
+        return execute(std::ref(tx), std::ref(users));
     }));
 }
 

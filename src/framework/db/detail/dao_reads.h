@@ -182,7 +182,7 @@ auto BaseDao<Record, Derived, options>::collect(
 
 template <typename Record, typename Derived, DaoOptions options>
 auto BaseDao<Record, Derived, options>::read_foreign_batch(
-    TransactionScope tx, const std::set<Id>& keys) const
+    TransactionScope tx, std::set<Id> keys) const
     -> drogon::Task<std::map<Id, Record>> {
     constexpr std::size_t batch_size = 500;
     const std::string key_name(Record::key_column);
@@ -224,7 +224,7 @@ auto BaseDao<Record, Derived, options>::load_foreign_page(
     if (keys.empty())
         co_return;
     const auto targets =
-        co_await selection.dao.get().read_foreign_batch(tx, keys);
+        co_await selection.dao.get().read_foreign_batch(tx, std::move(keys));
     for (auto& record : records) {
         auto& field = detail::foreign_field(record.*member);
         const std::optional<TargetId> key(field.key());
@@ -284,8 +284,8 @@ auto BaseDao<Record, Derived, options>::find_page(TransactionScope tx,
     }
     std::vector<detail::QueryValue> values;
     std::apply(
-        [&](const auto&... predicates) {
-            append_where(sql, values, query.include_deleted, predicates...);
+        [&](const auto&... conditions) {
+            append_where(sql, values, query.include_deleted, conditions...);
         },
         predicates);
     bool has_where =
@@ -331,10 +331,19 @@ auto BaseDao<Record, Derived, options>::find_page(TransactionScope tx,
         records.push_back(map_row(row, omitted));
     auto result = page.finish(std::move(records));
     if constexpr (std::tuple_size_v<decltype(foreign)> > 0) {
-        const auto load = [&](const auto&... selections) -> drogon::Task<> {
-            (co_await load_foreign_page(tx, result.items, selections), ...);
+        const auto load =
+            []<std::size_t... I>(
+                TransactionScope scope,
+                std::reference_wrapper<std::vector<Record>> items,
+                decltype(foreign) selections,
+                std::index_sequence<I...>) static -> drogon::Task<> {
+            (co_await load_foreign_page(scope, items.get(),
+                                        std::get<I>(selections)),
+             ...);
         };
-        co_await std::apply(load, foreign);
+        co_await load(
+            tx, std::ref(result.items), std::move(foreign),
+            std::make_index_sequence<std::tuple_size_v<decltype(foreign)>>{});
     }
     co_return result;
 }

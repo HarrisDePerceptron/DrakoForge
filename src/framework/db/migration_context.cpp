@@ -110,9 +110,9 @@ drogon::Task<> MigrationContext::ensure_nullable_column(std::string table,
                                                         std::string column,
                                                         ColumnType type) const {
     const bool postgres = this->driver() == drogon::orm::ClientType::PostgreSQL;
-    const auto rows =
+    const auto rows = co_await (
         postgres
-            ? co_await execute_on(
+            ? execute_on(
                   tx_.client(),
                   "SELECT lower(format_type(a.atttypid, a.atttypmod)), "
                   "NOT a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' "
@@ -120,12 +120,12 @@ drogon::Task<> MigrationContext::ensure_nullable_column(std::string table,
                   "WHERE a.attrelid = to_regclass($1) AND a.attname = $2 "
                   "AND a.attnum > 0 AND NOT a.attisdropped",
                   this->qualified(table), column)
-            : co_await execute_on(
+            : execute_on(
                   tx_.client(),
                   "SELECT lower(type), NOT [notnull] AND dflt_value IS NULL "
                   "AND pk = 0 AND hidden = 0 FROM pragma_table_xinfo(?) WHERE "
                   "name = ?",
-                  table, column);
+                  table, column));
     const auto sql_type = detail::sql_type(type, postgres);
     if (!rows.empty()) {
         std::string expected(sql_type);
@@ -306,10 +306,10 @@ drogon::Task<> MigrationContext::copy_sqlite_table(
                 "WHERE t.type = 'trigger' AND m.type = 'table'");
     for (const auto& row : triggered_tables) {
         const auto target = row[0].as<std::string>();
-        const auto qualified = this->qualified(target);
-        co_await execute_on(client, "EXPLAIN INSERT INTO " + qualified +
+        const auto target_name = this->qualified(target);
+        co_await execute_on(client, "EXPLAIN INSERT INTO " + target_name +
                                         " DEFAULT VALUES");
-        co_await execute_on(client, "EXPLAIN DELETE FROM " + qualified);
+        co_await execute_on(client, "EXPLAIN DELETE FROM " + target_name);
         const auto fields = co_await execute_on(
             client, "SELECT name FROM pragma_table_xinfo(?) WHERE hidden = 0",
             target);
@@ -318,7 +318,7 @@ drogon::Task<> MigrationContext::copy_sqlite_table(
             const auto name = identifier(field[0].as<std::string>());
             append(assignments, name + " = " + name);
         }
-        co_await execute_on(client, "EXPLAIN UPDATE " + qualified + " SET " +
+        co_await execute_on(client, "EXPLAIN UPDATE " + target_name + " SET " +
                                         assignments);
     }
 }

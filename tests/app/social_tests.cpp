@@ -14,11 +14,13 @@ namespace {
 template <typename Work> void on_database_loop(Work work) {
     trantor::EventLoopThread thread;
     thread.run();
-    const auto run = [&]() -> drogon::Task<> {
-        co_await drogon::switchThreadCoro(thread.getLoop());
-        co_await work();
+    const auto run =
+        [](std::reference_wrapper<trantor::EventLoopThread> thread_arg,
+           decltype(work) work_arg) static -> drogon::Task<> {
+        co_await drogon::switchThreadCoro(thread_arg.get().getLoop());
+        co_await work_arg();
     };
-    drogon::sync_wait(run());
+    drogon::sync_wait(run(std::ref(thread), std::move(work)));
 }
 
 struct SocialFixture {

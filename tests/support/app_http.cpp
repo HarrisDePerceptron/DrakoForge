@@ -315,7 +315,8 @@ Tokens e2e_tokens() {
 }
 
 E2eFixtureAccount e2e_seed_account(std::string username) {
-    const auto create = [&]() -> drogon::Task<UserRecord::Id> {
+    const auto create = [](decltype(username) username_arg) static
+        -> drogon::Task<UserRecord::Id> {
         auto& app = running_app();
         co_await drogon::switchThreadCoro(app.client().getLoop());
         auto database = co_await app.database();
@@ -323,20 +324,22 @@ E2eFixtureAccount e2e_seed_account(std::string username) {
         Workers workers(1, 1);
         auto hasher = test_password_hasher(workers);
         auto password_hash = co_await hasher.hash("example-password");
-        UserRecord record{{username, std::move(password_hash)}};
+        UserRecord record{{username_arg, std::move(password_hash)}};
         co_return co_await users.create(std::move(record));
     };
-    const auto id = drogon::sync_wait(create());
+    const auto id = drogon::sync_wait(create(username));
     return {id, e2e_tokens().issue(username)};
 }
 
 void e2e_set_roles(UserRecord::Id id, std::vector<Role> roles) {
-    const auto update = [&]() -> drogon::Task<bool> {
+    const auto update =
+        [](decltype(id) id_arg,
+           decltype(roles) roles_arg) static -> drogon::Task<bool> {
         auto& app = running_app();
         co_await drogon::switchThreadCoro(app.client().getLoop());
         auto database = co_await app.database();
         auto users = co_await UserDao::init(database);
-        co_return co_await users.set_roles(id, std::move(roles));
+        co_return co_await users.set_roles(id_arg, std::move(roles_arg));
     };
-    REQUIRE(drogon::sync_wait(update()));
+    REQUIRE(drogon::sync_wait(update(id, std::move(roles))));
 }

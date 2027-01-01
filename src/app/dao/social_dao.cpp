@@ -50,9 +50,9 @@ SocialPostDao::read_views(std::int64_t user, std::int64_t limit,
         "WHERE p.deleted_at IS NULL" +
         filter + " ORDER BY p.created_at DESC, p.id DESC LIMIT " +
         this->parameter(2) + " OFFSET " + this->parameter(3);
-    const auto rows = filter.empty()
-                          ? co_await execute_sql(sql, user, limit, offset)
-                          : co_await execute_sql(sql, user, limit, offset, key);
+    const auto rows =
+        co_await (filter.empty() ? execute_sql(sql, user, limit, offset)
+                                 : execute_sql(sql, user, limit, offset, key));
     std::vector<PostView> result;
     for (const auto& row : rows) {
         std::optional<CommentView> latest;
@@ -138,24 +138,34 @@ SocialCommentDao::older(std::int64_t post, DaoDateTime before_time,
 drogon::Task<LikeView> SocialLikeDao::set(std::int64_t post, std::int64_t user,
                                           bool liked) const& {
     LikeView result{};
-    co_await transaction([&](DaoTransaction& tx) -> drogon::Task<> {
-        const auto existing = co_await find(tx)
-                                  .limit(1)
-                                  .include_deleted()
-                                  .select<&SocialLike::deleted_at>()
-                                  .where<&SocialLike::post_id>(post)
-                                  .where<&SocialLike::user_id>(user)
-                                  .collect();
-        if (liked && existing.items.empty()) {
-            co_await create(tx, {{post, user}});
-        } else if (liked && existing.items.front().deleted_at) {
-            co_await restore_by_id(tx, existing.items.front().id.value());
-        } else if (!liked && !existing.items.empty()) {
-            co_await delete_by_id(tx, existing.items.front().id.value());
-        }
-        const auto total =
-            co_await count(tx).where<&SocialLike::post_id>(post).collect();
-        result = {total, liked};
+    co_await transaction([&](DaoTransaction& tx) {
+        const auto execute =
+            [](decltype(this) self,
+               std::reference_wrapper<const DaoTransaction> tx_arg,
+               std::int64_t post_arg, std::int64_t user_arg, bool liked_arg,
+               decltype(std::ref(result)) result_arg) static -> drogon::Task<> {
+            const auto existing = co_await self->find(tx_arg.get())
+                                      .limit(1)
+                                      .include_deleted()
+                                      .select<&SocialLike::deleted_at>()
+                                      .where<&SocialLike::post_id>(post_arg)
+                                      .where<&SocialLike::user_id>(user_arg)
+                                      .collect();
+            if (liked_arg && existing.items.empty()) {
+                co_await self->create(tx_arg.get(), {{post_arg, user_arg}});
+            } else if (liked_arg && existing.items.front().deleted_at) {
+                co_await self->restore_by_id(tx_arg.get(),
+                                             existing.items.front().id.value());
+            } else if (!liked_arg && !existing.items.empty()) {
+                co_await self->delete_by_id(tx_arg.get(),
+                                            existing.items.front().id.value());
+            }
+            const auto total = co_await self->count(tx_arg.get())
+                                   .where<&SocialLike::post_id>(post_arg)
+                                   .collect();
+            result_arg.get() = {total, liked_arg};
+        };
+        return execute(this, std::ref(tx), post, user, liked, std::ref(result));
     });
     co_return result;
 }

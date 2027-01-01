@@ -13,7 +13,7 @@ namespace APP_NAMESPACE {
 struct UpstreamContent {
     glz::raw_json_view id;
     std::string title;
-    bool completed;
+    bool completed{};
 };
 
 drogon::Task<std::expected<Content, ContentError>>

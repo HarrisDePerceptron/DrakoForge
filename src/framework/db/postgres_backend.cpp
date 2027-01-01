@@ -1,4 +1,5 @@
 #include "sql_types.h"
+#include "sql_migrations.h"
 #include "database_backend.h"
 #include "sql_literal.h"
 
@@ -218,8 +219,7 @@ class PostgresSchema {
         co_await this->initialize_timestamps(table, schema, mode);
     }
 
-    drogon::Task<> initialize_timestamps(const std::string& table,
-                                         const std::string& schema,
+    drogon::Task<> initialize_timestamps(std::string table, std::string schema,
                                          SchemaMode mode) const {
         constexpr std::string_view trigger = "_drakoforge_timestamps";
         const auto triggers = co_await this->query(
@@ -358,6 +358,7 @@ class PostgresSchema {
                parsed == std::get<double>(expected);
     }
 
+    // The calling migration awaits completion with its schema and inputs alive.
     drogon::Task<> validate_column(const drogon::orm::Row& actual,
                                    const DatabaseColumn& column) const {
         const auto expression = actual[5].as<std::string>();
@@ -403,7 +404,7 @@ class PostgresSchema {
     }
 
     drogon::Task<> validate_constraints(std::string table,
-                                        const std::string& schema) const {
+                                        std::string schema) const {
         const auto rows = co_await this->query(
             "SELECT c.contype::text, a.attname, quote_ident(a.attname), "
             "n.nspname, r.relname, f.attname, "
@@ -461,7 +462,7 @@ class PostgresSchema {
         }
     }
 
-    drogon::Task<> validate_indexes(const std::string& table, SchemaMode mode,
+    drogon::Task<> validate_indexes(std::string table, SchemaMode mode,
                                     bool exists) const {
         const auto rows = co_await this->query(
             "SELECT i.indisunique, i.indimmediate, i.indisprimary, "
@@ -667,26 +668,33 @@ class PostgresBackend final : public DatabaseBackend {
   public:
     drogon::Task<> migration_transaction(bool write, bool,
                                          TransactionCallback work) override {
-        co_await this->run_transaction(
-            !write, [&](DaoTransaction& tx) -> drogon::Task<> {
-                co_await detail::execute_on(tx.client(),
+        co_await this->run_transaction(!write, [&](DaoTransaction& tx) {
+            const auto execute =
+                [](std::reference_wrapper<DaoTransaction> tx_arg,
+                   bool write_arg,
+                   decltype(std::ref(work)) work_arg) static -> drogon::Task<> {
+                co_await detail::execute_on(tx_arg.get().client(),
                                             "SET LOCAL lock_timeout = '3s'");
                 const auto schemas = co_await detail::execute_on(
-                    tx.client(), "SELECT current_schema()");
+                    tx_arg.get().client(), "SELECT current_schema()");
                 if (schemas[0][0].isNull())
                     throw std::runtime_error("no current PostgreSQL schema");
                 co_await detail::execute_on(
-                    tx.client(),
-                    write ? "SELECT pg_advisory_xact_lock(hashtextextended($1, "
-                            "0))"
-                          : "SELECT "
-                            "pg_advisory_xact_lock_shared(hashtextextended($1, "
-                            "0))",
+                    tx_arg.get().client(),
+                    write_arg
+                        ? "SELECT pg_advisory_xact_lock(hashtextextended($1, "
+                          "0))"
+                        : "SELECT "
+                          "pg_advisory_xact_lock_shared(hashtextextended($1, "
+                          "0))",
                     "drakoforge migrations:" + schemas[0][0].as<std::string>());
-                co_await work(tx);
-            });
+                co_await work_arg.get()(tx_arg.get());
+            };
+            return execute(std::ref(tx), write, std::ref(work));
+        });
     }
 
+    // The backend awaits this operation before ending the transaction.
     drogon::Task<> reconcile_table(const DaoTransaction& tx,
                                    const TableSchema& table,
                                    SchemaMode mode) override {
@@ -766,11 +774,18 @@ class PostgresBackend final : public DatabaseBackend {
     drogon::Task<> initialize_table(std::string table,
                                     std::vector<DatabaseColumn> columns,
                                     CompositeUniqueness composite) override {
-        co_await transaction([&](DaoTransaction& tx) -> drogon::Task<> {
-            const PostgresSchema schema(tx.client(), std::move(table),
-                                        std::move(columns),
-                                        std::move(composite));
-            co_await schema.apply();
+        co_await transaction([&](DaoTransaction& tx) {
+            const auto execute =
+                [](std::reference_wrapper<const DaoTransaction> tx_arg,
+                   decltype(table) table_arg, decltype(columns) columns_arg,
+                   decltype(composite) composite_arg) static -> drogon::Task<> {
+                const PostgresSchema schema(
+                    tx_arg.get().client(), std::move(table_arg),
+                    std::move(columns_arg), std::move(composite_arg));
+                co_await schema.apply();
+            };
+            return execute(std::ref(tx), std::move(table), std::move(columns),
+                           std::move(composite));
         });
     }
 

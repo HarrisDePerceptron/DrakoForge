@@ -45,12 +45,6 @@ std::string normalize_text(std::string_view text, std::size_t limit,
     return std::string(text);
 }
 
-struct SearchQuery {
-    std::optional<std::string> q;
-};
-struct CursorQuery {
-    std::optional<std::string> before_id, before_time;
-};
 HttpResponsePtr missing_post(const HttpRequest& request) {
     return api_error(request, k404NotFound, "NOT_FOUND",
                      "That post could not be found.");
@@ -84,7 +78,7 @@ HttpResponsePtr render_page(const std::string& view,
 
 Task<HttpResponsePtr> feed_page(std::shared_ptr<const UserService> users,
                                 const Tokens& tokens,
-                                const std::string& public_url_prefix,
+                                std::string public_url_prefix,
                                 HttpRequestPtr request) {
     const auto token = tokens.verify(request->getCookie(session_cookie_name));
     if (!token || !co_await users->find_id(token->subject)) {
@@ -98,7 +92,7 @@ Task<HttpResponsePtr> redirect_to_feed(HttpRequestPtr) {
     co_return no_store(HttpResponse::newRedirectionResponse("/"));
 }
 
-Task<HttpResponsePtr> login_page(const std::string& public_url_prefix,
+Task<HttpResponsePtr> login_page(std::string public_url_prefix,
                                  HttpRequestPtr) {
     co_return render_page("AppViews::social_login", public_url_prefix);
 }

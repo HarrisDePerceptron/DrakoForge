@@ -48,6 +48,11 @@ inline std::string scalar_check(ColumnType type, const std::string& name,
     case ColumnType::int32:
         bounds = "BETWEEN -2147483648 AND 2147483647";
         break;
+    case ColumnType::int64:
+    case ColumnType::float32:
+    case ColumnType::float64:
+    case ColumnType::datetime:
+    case ColumnType::text:
     default:
         return {};
     }

@@ -6,6 +6,7 @@
 #include <drogon/drogon.h>
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,13 +25,20 @@ HttpResponsePtr render_chapter(const std::string& asset_prefix,
     using Links = std::vector<std::pair<std::string, std::string_view>>;
 
     Links navigation;
-    for (const auto& entry : chapters)
-        navigation.emplace_back("/docs/" + std::string(entry.slug),
-                                entry.title);
+    navigation.reserve(std::size(chapters));
+    std::ranges::transform(
+        chapters, std::back_inserter(navigation), [](const auto& entry) {
+            return Links::value_type{"/docs/" + std::string(entry.slug),
+                                     entry.title};
+        });
 
     Links outline;
-    for (const auto& heading : chapter.outline)
-        outline.emplace_back("#" + std::string(heading.id), heading.label);
+    outline.reserve(std::size(chapter.outline));
+    std::ranges::transform(
+        chapter.outline, std::back_inserter(outline), [](const auto& heading) {
+            return Links::value_type{"#" + std::string(heading.id),
+                                     heading.label};
+        });
 
     HttpViewData data;
     data.insert("public_url_prefix", HttpViewData::htmlTranslate(asset_prefix));
@@ -42,13 +50,12 @@ HttpResponsePtr render_chapter(const std::string& asset_prefix,
     return HttpResponse::newHttpViewResponse("AppViews::docs", data);
 }
 
-Task<HttpResponsePtr> docs_home(const std::string& asset_prefix,
-                                HttpRequestPtr) {
+Task<HttpResponsePtr> docs_home(std::string asset_prefix, HttpRequestPtr) {
     co_return render_chapter(asset_prefix, 1);
 }
 
-Task<HttpResponsePtr> docs_chapter(const std::string& asset_prefix,
-                                   HttpRequestPtr, std::string slug) {
+Task<HttpResponsePtr> docs_chapter(std::string asset_prefix, HttpRequestPtr,
+                                   std::string slug) {
     const auto& chapters = docs_content::chapters;
     const auto chapter =
         std::ranges::find(chapters, slug, &docs_content::Chapter::slug);

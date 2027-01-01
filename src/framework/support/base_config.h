@@ -60,7 +60,7 @@ inline std::string environment_name(std::string_view parent,
 
 struct EnvAssignment {
     std::string value;
-    std::size_t line;
+    std::size_t line{};
 };
 
 using Dotenv = std::map<std::string, EnvAssignment>;

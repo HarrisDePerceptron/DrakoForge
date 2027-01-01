@@ -106,11 +106,15 @@ fetch_local_content(const LocalResponse& fixture,
     trantor::EventLoopThread thread;
     thread.run();
     const auto run =
-        [&]() -> drogon::Task<std::expected<Content, ContentError>> {
-        co_await drogon::switchThreadCoro(thread.getLoop());
-        co_return co_await fetch_content(fixture.origin(), "/todo", timeout);
+        [](std::reference_wrapper<trantor::EventLoopThread> thread_arg,
+           decltype(std::ref(fixture)) fixture_arg,
+           decltype(timeout) timeout_arg) static
+        -> drogon::Task<std::expected<Content, ContentError>> {
+        co_await drogon::switchThreadCoro(thread_arg.get().getLoop());
+        co_return co_await fetch_content(fixture_arg.get().origin(), "/todo",
+                                         timeout_arg);
     };
-    return drogon::sync_wait(run());
+    return drogon::sync_wait(run(std::ref(thread), std::ref(fixture), timeout));
 }
 
 TEST_CASE("The content client fetches and validates JSON over HTTP",

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <format>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <sodium.h>
@@ -29,8 +30,9 @@ std::string describe(const TableSchema& table) {
     std::string result;
     append(result, table.name);
     std::vector<const DatabaseColumn*> columns;
-    for (const auto& column : table.columns)
-        columns.push_back(&column);
+    columns.reserve(table.columns.size());
+    std::ranges::transform(table.columns, std::back_inserter(columns),
+                           [](const auto& column) { return &column; });
     std::ranges::sort(columns, {}, &DatabaseColumn::name);
     for (const auto* column : columns) {
         append(result, column->name);
@@ -123,10 +125,14 @@ class SchemaRunner {
                 "schema preparation requires a database and managed tables");
         for (const auto& table : tables_) {
             if (table.name.empty() || table.name.contains('\0') ||
-                std::string_view(table.name).starts_with("_drakoforge_") ||
-                !registered_.try_emplace(table.name, describe(table)).second)
+                std::string_view(table.name).starts_with("_drakoforge_"))
                 throw std::invalid_argument(
                     "invalid or duplicate managed table: " + table.name);
+            const auto [entry, inserted] =
+                registered_.try_emplace(table.name, describe(table));
+            if (!inserted)
+                throw std::invalid_argument(
+                    "invalid or duplicate managed table: " + entry->first);
         }
         std::string_view previous;
         for (const auto& migration : migrations_) {
@@ -142,20 +148,29 @@ class SchemaRunner {
         for (;;) {
             try {
                 co_await database_->migration_transaction(
-                    write, rebuild, [&](DaoTransaction& tx) -> drogon::Task<> {
-                        const auto& client = tx.client();
-                        postgres_ = client->type() ==
-                                    drogon::orm::ClientType::PostgreSQL;
-                        if (postgres_) {
-                            const auto rows = co_await execute_on(
-                                client, "SELECT current_schema()");
-                            schema_ = rows[0][0].as<std::string>();
-                            if (sql_)
-                                co_await execute_on(
-                                    client, "SET LOCAL search_path TO " +
-                                                quote_identifier(schema_));
-                        }
-                        co_await this->prepare(tx, rebuild);
+                    write, rebuild, [&](const DaoTransaction& tx) {
+                        const auto execute =
+                            [](decltype(this) self,
+                               std::reference_wrapper<const DaoTransaction>
+                                   tx_arg,
+                               bool rebuild_arg) static -> drogon::Task<> {
+                            const auto& client = tx_arg.get().client();
+                            self->postgres_ =
+                                client->type() ==
+                                drogon::orm::ClientType::PostgreSQL;
+                            if (self->postgres_) {
+                                const auto rows = co_await execute_on(
+                                    client, "SELECT current_schema()");
+                                self->schema_ = rows[0][0].as<std::string>();
+                                if (self->sql_)
+                                    co_await execute_on(
+                                        client,
+                                        "SET LOCAL search_path TO " +
+                                            quote_identifier(self->schema_));
+                            }
+                            co_await self->prepare(tx_arg.get(), rebuild_arg);
+                        };
+                        return execute(this, std::ref(tx), rebuild);
                     });
                 break;
             } catch (const RetrySqliteTransaction& retry) {
@@ -212,9 +227,9 @@ class SchemaRunner {
         const auto& client = tx.client();
         if (!co_await this->exists(tx, table))
             co_return "";
-        const auto rows =
+        const auto rows = co_await (
             postgres_
-                ? co_await execute_on(
+                ? execute_on(
                       client,
                       "WITH relation AS (SELECT to_regclass($1) AS oid) "
                       "SELECT 'table', c.relkind::text || "
@@ -250,12 +265,12 @@ class SchemaRunner {
                       "WHERE t.tgrelid = r.oid AND NOT t.tgisinternal ORDER BY "
                       "1, 2",
                       this->qualified(table))
-                : co_await execute_on(
+                : execute_on(
                       client,
                       "SELECT type || ':' || name, coalesce(sql, '') FROM "
                       "main.sqlite_schema "
                       "WHERE tbl_name = ? ORDER BY 1, 2",
-                      std::string(table));
+                      std::string(table)));
         std::string result;
         for (const auto& row : rows) {
             append(result, row[0].as<std::string>());
@@ -307,7 +322,7 @@ class SchemaRunner {
 
     void issue(std::string text) {
         if (mode_ == MigrationMode::apply)
-            throw std::runtime_error(std::move(text));
+            throw std::runtime_error(text);
         report_.issues.push_back(std::move(text));
     }
 
@@ -328,6 +343,7 @@ class SchemaRunner {
         co_return !rows.empty();
     }
 
+    // The backend awaits this operation before ending the transaction.
     drogon::Task<> apply_one(const DaoTransaction& tx,
                              const Migration& migration) const {
         MigrationContext context(tx, schema_, migration.rebuild_sqlite);

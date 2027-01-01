@@ -23,16 +23,16 @@ constexpr RoutePath download_prefix{"/public/uploads"};
 Task<APP_NAMESPACE::Result<UploadResult, 201>>
 upload(const ServerRuntime& runtime, UploadedFile input) {
     auto& request = input.request;
-    const auto saved = co_await runtime.run_blocking(
-        [&] -> std::expected<std::string, UploadError> {
-            MultiPartParser parser;
-            if (parser.parse(request) != 0 || parser.getFiles().size() != 1 ||
-                parser.getFiles().front().getItemName() != "file") {
-                return std::unexpected(UploadError::empty);
-            }
-            return runtime.uploads().save(
-                parser.getFiles().front().fileContent());
-        });
+    auto save_file = [request,
+                      &runtime] -> std::expected<std::string, UploadError> {
+        MultiPartParser parser;
+        if (parser.parse(request) != 0 || parser.getFiles().size() != 1 ||
+            parser.getFiles().front().getItemName() != "file") {
+            return std::unexpected(UploadError::empty);
+        }
+        return runtime.uploads().save(parser.getFiles().front().fileContent());
+    };
+    const auto saved = co_await runtime.run_blocking(std::move(save_file));
 
     if (!saved) {
         switch (saved.error()) {
@@ -63,7 +63,8 @@ upload(const ServerRuntime& runtime, UploadedFile input) {
 
 Task<FileResult> download(const ServerRuntime& runtime, HttpRequestPtr request,
                           std::string name) {
-    co_return co_await runtime.run_blocking([&] {
+    auto read_file = [&runtime, request = std::move(request),
+                      name = std::move(name)] {
         const auto file = runtime.uploads().find(name);
         if (!file)
             return api_error(*request, k404NotFound, "NOT_FOUND",
@@ -73,7 +74,8 @@ Task<FileResult> download(const ServerRuntime& runtime, HttpRequestPtr request,
             std::string(file->second.mime), request);
         response->addHeader("X-Content-Type-Options", "nosniff");
         return response;
-    });
+    };
+    co_return co_await runtime.run_blocking(std::move(read_file));
 }
 
 }

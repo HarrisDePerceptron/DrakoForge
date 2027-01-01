@@ -4,20 +4,23 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 
-namespace {
-using namespace APP_NAMESPACE;
+namespace APP_NAMESPACE::test_support {
 struct ScalarFields {
     static constexpr std::string_view table_name = "scalars";
-    std::int8_t tiny;
-    std::int16_t small_value;
-    std::int32_t normal;
-    std::int64_t wide;
+    std::int8_t tiny{};
+    std::int16_t small_value{};
+    std::int32_t normal{};
+    std::int64_t wide{};
     Default<float, 1.25f> ratio;
-    double amount;
+    double amount{};
     std::optional<bool> enabled;
     std::optional<double> extra;
 };
-using ScalarRecord = DaoRecord<ScalarFields>;
+}
+
+namespace {
+using namespace APP_NAMESPACE;
+using ScalarRecord = DaoRecord<test_support::ScalarFields>;
 using ScalarDao = BaseDao<ScalarRecord>;
 
 TEST_CASE("DAO schema maps scalar widths and timestamps for both backends",

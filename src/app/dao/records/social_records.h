@@ -38,7 +38,7 @@ struct SocialLikeFields {
 using SocialLike = DaoRecord<SocialLikeFields>;
 
 struct CommentView {
-    std::int64_t id;
+    std::int64_t id{};
     std::string author;
     std::string text;
     std::string created_at;
@@ -50,18 +50,18 @@ struct LikeView {
 };
 
 struct PostView {
-    std::int64_t id;
+    std::int64_t id{};
     std::string author;
     std::string text;
     std::string created_at;
-    std::int64_t comment_count;
-    std::int64_t like_count;
-    bool liked;
+    std::int64_t comment_count{};
+    std::int64_t like_count{};
+    bool liked{};
     std::optional<CommentView> latest_comment;
 };
 
 struct PostMatch {
-    std::int64_t id;
+    std::int64_t id{};
     std::string author;
     std::string text;
 };

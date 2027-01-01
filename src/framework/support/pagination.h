@@ -2,6 +2,8 @@
 
 #include "app_namespace.h"
 
+#include <algorithm>
+#include <iterator>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -69,8 +71,9 @@ template <typename T> struct PagedResult {
         using Item = std::remove_cvref_t<std::invoke_result_t<Mapper&, T&&>>;
         std::vector<Item> mapped;
         mapped.reserve(items.size());
-        for (auto&& item : items)
-            mapped.push_back(std::invoke(mapper, std::move(item)));
+        std::ranges::transform(
+            items, std::back_inserter(mapped),
+            [&](auto&& item) { return std::invoke(mapper, std::move(item)); });
         return PagedResult<Item>{std::move(mapped), query, has_more};
     }
 };

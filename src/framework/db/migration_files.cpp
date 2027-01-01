@@ -6,7 +6,7 @@
 #include <print>
 #include <regex>
 #include <set>
-#include <sstream>
+#include <string_view>
 #include <sodium.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -55,18 +55,19 @@ bool fingerprint(std::string_view name) {
     return name == "baseline.sqlite.schema" ||
            name == "baseline.postgres.schema";
 }
-void validate_name(const std::string& id, const std::string& name) {
+auto validate_name(const std::string_view id, const std::string_view name)
+    -> void {
     static const std::regex pattern(R"([0-9]{14}_[a-zA-Z_0-9]+)");
     if (id == baseline && fingerprint(name))
         return;
-    if (std::regex_match(id, pattern))
+    if (std::regex_match(id.begin(), id.end(), pattern))
         for (auto suffix :
              {".sql", ".sqlite.sql", ".sqlite.rebuild.sql", ".postgres.sql"})
-            if (name == id + suffix)
+            if (name.starts_with(id) && name.substr(id.size()) == suffix)
                 return;
     throw std::runtime_error("Invalid stored migration filename");
 }
-std::string unhex(const std::string& text) {
+auto unhex(const std::string_view text) -> std::string {
     std::string bytes(text.size() / 2, '\0');
     if (text.size() % 2 ||
         sodium_hex2bin(reinterpret_cast<unsigned char*>(bytes.data()),
@@ -92,8 +93,9 @@ drogon::Task<Groups> read_files(const DaoTransaction& tx) {
     }
     co_return groups;
 }
-drogon::Task<> store_file(const DaoTransaction& tx, const std::string& id,
-                          const std::string& name, const std::string& bytes) {
+// The backend awaits this operation before ending the transaction.
+drogon::Task<> store_file(const DaoTransaction& tx, std::string id,
+                          std::string name, const std::string& bytes) {
     validate_name(id, name);
     const std::string insert =
         "INSERT INTO _drakoforge_migration_files "
@@ -114,6 +116,7 @@ drogon::Task<> store_file(const DaoTransaction& tx, const std::string& id,
 }
 }
 
+// The backend awaits this operation before ending the transaction.
 drogon::Task<> check_files(const DaoTransaction& tx,
                            const SqlMigrationPolicy& policy, bool write,
                            std::size_t applied,
@@ -178,7 +181,7 @@ struct Snapshot {
     bool installed = false;
 };
 
-drogon::Task<Snapshot> snapshot(const DatabaseTarget& target,
+drogon::Task<Snapshot> snapshot(DatabaseTarget target,
                                 const Artifacts& trusted) {
     DatabaseBackendPtr db;
     if (target.postgres_connection.empty()) {
@@ -190,44 +193,53 @@ drogon::Task<Snapshot> snapshot(const DatabaseTarget& target,
         db = co_await open_postgres_database(target.postgres_connection);
     Snapshot result;
     co_await db->migration_transaction(
-        !trusted.empty(), false, [&](DaoTransaction& tx) -> drogon::Task<> {
-            if (pg(tx)) {
-                const auto rows =
-                    co_await execute_on(tx.client(), "SELECT current_schema()");
-                co_await execute_on(
-                    tx.client(),
-                    "SET LOCAL search_path TO " +
-                        quote_identifier(rows[0][0].as<std::string>()));
-            }
-            result.installed = co_await exists(tx);
-            if (!result.installed)
-                co_return;
-            result.files = co_await read_files(tx);
-            auto history = co_await execute_on(
-                tx.client(), "SELECT id,checksum FROM _drakoforge_migrations");
-            for (const auto& row : history) {
-                auto id = row[0].as<std::string>();
-                if (!result.files.contains(id) ||
-                    sql_checksum(result.files.at(id)) !=
-                        row[1].as<std::string>())
-                    throw std::runtime_error(
-                        "Incomplete or corrupted migration storage: " + id);
-                ++result.applied;
-            }
-            if (result.files.size() != result.applied)
-                throw std::runtime_error(
-                    "Stored migration missing from history");
-            for (const auto& [name, bytes] : trusted) {
-                auto& files = result.files.at(baseline);
-                if (files.contains(name)) {
-                    if (files.at(name) != bytes)
-                        throw std::runtime_error("Cannot replace stored " +
-                                                 name);
-                } else {
-                    co_await store_file(tx, baseline, name, bytes);
-                    files.emplace(name, bytes);
+        !trusted.empty(), false, [&](const DaoTransaction& tx) {
+            const auto execute =
+                [](std::reference_wrapper<const DaoTransaction> tx_arg,
+                   decltype(std::ref(result)) result_arg,
+                   decltype(std::ref(
+                       trusted)) trusted_arg) static -> drogon::Task<> {
+                if (pg(tx_arg.get())) {
+                    const auto rows = co_await execute_on(
+                        tx_arg.get().client(), "SELECT current_schema()");
+                    co_await execute_on(
+                        tx_arg.get().client(),
+                        "SET LOCAL search_path TO " +
+                            quote_identifier(rows[0][0].as<std::string>()));
                 }
-            }
+                result_arg.get().installed = co_await exists(tx_arg.get());
+                if (!result_arg.get().installed)
+                    co_return;
+                result_arg.get().files = co_await read_files(tx_arg.get());
+                auto history = co_await execute_on(
+                    tx_arg.get().client(),
+                    "SELECT id,checksum FROM _drakoforge_migrations");
+                for (const auto& row : history) {
+                    auto id = row[0].as<std::string>();
+                    if (!result_arg.get().files.contains(id) ||
+                        sql_checksum(result_arg.get().files.at(id)) !=
+                            row[1].as<std::string>())
+                        throw std::runtime_error(
+                            "Incomplete or corrupted migration storage: " + id);
+                    ++result_arg.get().applied;
+                }
+                if (result_arg.get().files.size() != result_arg.get().applied)
+                    throw std::runtime_error(
+                        "Stored migration missing from history");
+                for (const auto& [name, bytes] : trusted_arg.get()) {
+                    auto& files = result_arg.get().files.at(baseline);
+                    if (files.contains(name)) {
+                        if (files.at(name) != bytes)
+                            throw std::runtime_error("Cannot replace stored " +
+                                                     name);
+                    } else {
+                        co_await store_file(tx_arg.get(), baseline, name,
+                                            bytes);
+                        files.emplace(name, bytes);
+                    }
+                }
+            };
+            return execute(std::ref(tx), std::ref(result), std::ref(trusted));
         });
     co_return result;
 }
@@ -239,18 +251,23 @@ std::string read_local(const fs::path& path) {
         throw std::runtime_error("Cannot read " + path.string());
     return {std::istreambuf_iterator<char>(input), {}};
 }
-void show_diff(const std::string& name, const std::string& original,
-               const std::string& local) {
-    const auto lines = [](const std::string& s) {
+auto show_diff(const std::string_view name, const std::string_view original,
+               const std::string_view local) -> void {
+    const auto lines = [](const std::string_view s) {
         return std::ranges::count(s, '\n') + (!s.empty() && !s.ends_with('\n'));
     };
     std::println("--- database/{}\n+++ local/{}\n@@ -1,{} +1,{} @@", name, name,
                  lines(original), lines(local));
-    auto print_lines = [](char prefix, const std::string& bytes) {
-        std::istringstream stream(bytes);
-        for (std::string line; std::getline(stream, line);) {
+    auto print_lines = [](char prefix, const std::string_view bytes) {
+        auto remaining = bytes;
+        while (!remaining.empty()) {
+            const auto line = remaining.substr(0, remaining.find('\n'));
+            remaining.remove_prefix(line.size());
+            if (!remaining.empty())
+                remaining.remove_prefix(1);
             std::print("{}", prefix);
-            for (unsigned char c : line) {
+            for (const char byte : line) {
+                const auto c = static_cast<unsigned char>(byte);
                 if (c < 32 && c != '\t')
                     std::print("\\x{:02x}", c);
                 else
@@ -281,8 +298,8 @@ class LockedDirectory {
     }
     ~LockedDirectory() { close(fd_); }
     LockedDirectory(const LockedDirectory&) = delete;
-    void publish(const std::string& name, const std::string& bytes,
-                 bool replace) const {
+    auto publish(const std::string& name, const std::string_view bytes,
+                 bool replace) const -> void {
         const auto tmp = ".restore-" + std::to_string(randombytes_random());
         auto fd = openat(fd_, tmp.c_str(),
                          O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
@@ -293,7 +310,7 @@ class LockedDirectory {
             auto n = write(fd, bytes.data() + pos, bytes.size() - pos);
             if (n <= 0)
                 break;
-            pos += n;
+            pos += static_cast<std::size_t>(n);
         }
         bool ready = pos == bytes.size() && fsync(fd) == 0;
         if (close(fd) != 0)
@@ -341,11 +358,15 @@ int recover_files(const DatabaseTarget& target, const fs::path& root,
     }
     trantor::EventLoopThread thread;
     thread.run();
-    auto run = [&]() -> drogon::Task<Snapshot> {
-        co_await drogon::switchThreadCoro(thread.getLoop());
-        co_return co_await snapshot(target, trusted);
+    auto run = [](std::reference_wrapper<trantor::EventLoopThread> thread_arg,
+                  decltype(std::ref(target)) target_arg,
+                  decltype(std::ref(
+                      trusted)) trusted_arg) static -> drogon::Task<Snapshot> {
+        co_await drogon::switchThreadCoro(thread_arg.get().getLoop());
+        co_return co_await snapshot(target_arg.get(), trusted_arg.get());
     };
-    auto archive = drogon::sync_wait(run());
+    auto archive = drogon::sync_wait(
+        run(std::ref(thread), std::ref(target), std::ref(trusted)));
     if (!archive.installed) {
         std::println("No stored migration files. Recovery unavailable until "
                      "verified SQL is imported by migrate.");

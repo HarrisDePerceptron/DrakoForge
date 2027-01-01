@@ -38,8 +38,11 @@ struct ForeignKey {
 
 struct DatabaseColumn {
     std::string name;
-    ColumnType type;
-    bool nullable, primary, unique, indexed;
+    ColumnType type{ColumnType::text};
+    bool nullable{};
+    bool primary{};
+    bool unique{};
+    bool indexed{};
     std::optional<ColumnDefault> default_value;
     bool generated = false;
     bool timestamp = false;

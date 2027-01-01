@@ -18,20 +18,19 @@ void register_access_logging(drogon::HttpAppFramework& server, LogLevel level,
                              Logger log, std::string static_url_prefix) {
     using namespace drogon;
     using Clock = std::chrono::steady_clock;
-    constexpr auto start_attribute = "app.requestStart";
+    static constexpr auto start_attribute = "app.requestStart";
     constexpr trantor::Logger::LogLevel levels[]{trantor::Logger::kInfo,
                                                  trantor::Logger::kWarn,
                                                  trantor::Logger::kError};
     server.setLogLevel(levels[static_cast<int>(level)]);
-    server.registerPreRoutingAdvice(
-        [start_attribute](const HttpRequestPtr& request) {
-            request->attributes()->insert(start_attribute, Clock::now());
-            api_request_id(*request);
-        });
+    server.registerPreRoutingAdvice([](const HttpRequestPtr& request) {
+        request->attributes()->insert(start_attribute, Clock::now());
+        api_request_id(*request);
+    });
 
     auto static_route = static_url_prefix + '*';
     server.registerPreSendingAdvice(
-        [log, start_attribute, static_url_prefix = std::move(static_url_prefix),
+        [log, static_url_prefix = std::move(static_url_prefix),
          static_route = std::move(static_route)](
             const HttpRequestPtr& request, const HttpResponsePtr& response) {
             const auto start =

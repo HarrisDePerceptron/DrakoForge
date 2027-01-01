@@ -8,6 +8,7 @@
 
 #include <concepts>
 #include <functional>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -104,16 +105,22 @@ struct RouteMiddlewareChain {
                     "Native route middleware must precede callable middleware");
             native.push_back(middleware_constraint(std::move(middleware)));
         } else {
-            callables.emplace_back([middleware = std::move(middleware)](
-                                       const drogon::HttpRequestPtr& request)
-                                       -> RouteMiddlewareTask {
-                if constexpr (std::same_as<decltype(std::invoke(middleware,
-                                                                request)),
-                                           RouteMiddlewareTask>)
-                    co_return co_await std::invoke(middleware, request);
-                else
-                    co_return std::invoke(middleware, request);
-            });
+            callables.emplace_back(
+                [middleware = std::make_shared<const Middleware>(std::move(
+                     middleware))](const drogon::HttpRequestPtr& request) {
+                    const auto invoke_handler =
+                        [](decltype(middleware) chain,
+                           drogon::HttpRequestPtr req) static
+                        -> RouteMiddlewareTask {
+                        if constexpr (std::same_as<decltype(std::invoke(*chain,
+                                                                        req)),
+                                                   RouteMiddlewareTask>)
+                            co_return co_await std::invoke(*chain, req);
+                        else
+                            co_return std::invoke(*chain, req);
+                    };
+                    return invoke_handler(middleware, request);
+                });
         }
     }
 };
@@ -127,7 +134,7 @@ auto route_middleware_chain(Middleware... middleware) {
 
 inline RouteMiddlewareTask
 run_route_middleware(std::span<const RouteMiddleware> middleware,
-                     const drogon::HttpRequestPtr& request) {
+                     drogon::HttpRequestPtr request) {
     for (const auto& callable : middleware) {
         if (auto response = co_await callable(request))
             co_return response;
@@ -173,8 +180,13 @@ class RouteRegistrar {
         auto copy = *this;
         if (copy.definitions_.empty())
             throw std::logic_error("Document a route first");
-        for (auto& op : copy.definitions_.back().operations)
-            op.extra = doc;
+        auto& operations = copy.definitions_.back().operations;
+        for (auto& op : operations) {
+            if (&op == &operations.back())
+                op.extra = std::move(doc);
+            else
+                op.extra = doc;
+        }
         return copy;
     }
     void build() const { table_.install(definitions_); }
@@ -285,48 +297,60 @@ class RouteRegistrar {
         }(std::make_index_sequence<sizeof...(Args) - count>{});
         if constexpr (requires { Output::describe(op); }) {
             Output::describe(op);
-            return
-                [&]<size_t... I, size_t... P>(std::index_sequence<I...>,
-                                              std::index_sequence<P...>) {
-                    auto input = [&]<class T>() {
-                        if constexpr (!std::same_as<T, drogon::HttpRequestPtr>)
-                            T::describe(op);
-                    };
-                    (input.template
-                     operator()<std::tuple_element_t<count + I, Arguments>>(),
-                     ...);
-                    (op.paths.append(detail::api_schema<std::tuple_element_t<
-                                         count + inputs + P, Arguments>>()),
-                     ...);
-                    auto bound = std::apply(
-                        [handler](const auto&... deps) {
-                            return std::bind_front(handler, deps...);
-                        },
-                        dependencies_);
-                    return std::function<detail::RouteMiddlewareTask(
-                        drogon::HttpRequestPtr,
+            return [&]<size_t... I, size_t... P>(std::index_sequence<I...>,
+                                                 std::index_sequence<P...>) {
+                auto input = [&]<class T>() {
+                    if constexpr (!std::same_as<T, drogon::HttpRequestPtr>)
+                        T::describe(op);
+                };
+                (input.template
+                 operator()<std::tuple_element_t<count + I, Arguments>>(),
+                 ...);
+                (op.paths.append(
+                     detail::api_schema<std::tuple_element_t<count + inputs + P,
+                                                             Arguments>>()),
+                 ...);
+                auto bound = std::apply(
+                    [handler](const auto&... deps) {
+                        return std::bind_front(handler, deps...);
+                    },
+                    dependencies_);
+                return std::function<detail::RouteMiddlewareTask(
+                    drogon::HttpRequestPtr,
+                    detail::WirePathType<std::tuple_element_t<
+                        count + inputs + P, Arguments>>...)>(
+                    [bound = std::move(bound),
+                     middleware = std::make_shared<
+                         const std::vector<detail::RouteMiddleware>>(
+                         std::move(middleware))](
+                        drogon::HttpRequestPtr request,
                         detail::WirePathType<std::tuple_element_t<
-                            count + inputs + P, Arguments>>...)>(
-                        [bound = std::move(bound),
-                         middleware = std::move(middleware)](
-                            drogon::HttpRequestPtr request,
-                            detail::WirePathType<std::tuple_element_t<
-                                count + inputs + P, Arguments>>... path)
+                            count + inputs + P, Arguments>>... path) {
+                        const auto invoke_handler =
+                            [](decltype(middleware) chain,
+                               decltype(bound) handler_fn,
+                               drogon::HttpRequestPtr req,
+                               auto... segments) static
                             -> detail::RouteMiddlewareTask {
                             if constexpr (has_callables)
                                 if (auto response =
                                         co_await detail::run_route_middleware(
-                                            middleware, request))
+                                            *chain, req))
                                     co_return response;
-                            auto result = co_await bound(
+                            auto result = co_await handler_fn(
                                 detail::inject<
                                     std::tuple_element_t<count + I, Arguments>>(
-                                    request)...,
-                                std::move(path)...);
-                            co_return result.render(*request);
-                        });
-                }(std::make_index_sequence<inputs>{},
-                  std::make_index_sequence<sizeof...(Args) - count - inputs>{});
+                                    req)...,
+                                std::move(segments)...);
+                            co_return result.render(*req);
+                        };
+                        return invoke_handler(middleware, bound,
+                                              std::move(request),
+                                              std::move(path)...);
+                    });
+            }(std::make_index_sequence<inputs>{},
+                   std::make_index_sequence<sizeof...(Args) - count -
+                                            inputs>{});
         } else {
             static_assert(std::same_as<std::tuple_element_t<count, Arguments>,
                                        drogon::HttpRequestPtr>);
@@ -348,17 +372,27 @@ class RouteRegistrar {
                         "Callable middleware requires a "
                         "Task<HttpResponsePtr> handler");
                     return [bound = std::move(bound),
-                            middleware = std::move(middleware)](
+                            middleware = std::make_shared<
+                                const std::vector<detail::RouteMiddleware>>(
+                                std::move(middleware))](
                                drogon::HttpRequestPtr request,
                                std::tuple_element_t<count + 1 + I,
-                                                    Arguments>... path_args)
-                               -> Result {
-                        if (auto response =
-                                co_await detail::run_route_middleware(
-                                    middleware, request))
-                            co_return response;
-                        co_return co_await bound(std::move(request),
-                                                 std::move(path_args)...);
+                                                    Arguments>... path_args) {
+                        const auto invoke_handler =
+                            [](decltype(middleware) chain,
+                               decltype(bound) handler_fn,
+                               drogon::HttpRequestPtr req,
+                               auto... segments) static -> Result {
+                            if (auto response =
+                                    co_await detail::run_route_middleware(
+                                        *chain, req))
+                                co_return response;
+                            co_return co_await handler_fn(
+                                std::move(req), std::move(segments)...);
+                        };
+                        return invoke_handler(middleware, bound,
+                                              std::move(request),
+                                              std::move(path_args)...);
                     };
                 } else {
                     return [bound = std::move(bound)](

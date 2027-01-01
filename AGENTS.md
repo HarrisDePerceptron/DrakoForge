@@ -22,6 +22,8 @@ Before adding, removing, or changing a framework API or its caller-visible contr
 
 ## Build and Run
 
+Keep compiler and analyzer policies in `xmake-hardening.lua`. Warnings are errors. Debug builds enable ASan and UBSan. Release builds use LTO and `-O3`. Install clang-tidy and Cppcheck for debug and test checks. See [build policy](docs/10_Development.md#build-policy) for independent `--clang_tidy=n` and `--cppcheck=n` overrides. Fix findings before merging.
+
 Run commands from the project root with Xmake and a C++26 compiler and standard library that support `std::println`.
 
 - `xmake f -m debug` or `xmake f -m release` selects the build mode.
@@ -46,6 +48,42 @@ Use `snake_case` for project-owned C++ functions, methods, variables, fields, co
 Use `this->method()` for instance calls on the current object, including inherited methods. Use `this->Base::method()` to call a specific base implementation. Call static methods as `Type::method()` and qualify free functions with their namespace when the name could be confused with a member.
 
 Prefer values for direct ownership and references for required borrows. Use `std::optional<std::reference_wrapper<T>>` for optional borrows and smart pointers for explicit heap ownership. Avoid raw pointers in application interfaces. Adapt third-party APIs that require raw pointers at the integration boundary.
+
+## Safety and performance
+
+- Declare each data member separately. Initialize primitive members at declaration with `{}` for zero or false, and name meaningful domain defaults explicitly, including enum values. Let self-initializing standard library types use their default constructors.
+
+- Prefer `constexpr` for functions and data that support meaningful compile-time evaluation. Use `consteval` when compilation must evaluate a call. Prefer templates and compile-time loops over macros. Keep macros required by third-party APIs and conditional compilation.
+- Use `inline constexpr` for header globals and prefer `static constexpr` for reusable function-local data. Initialize every variable at declaration. Default to `const` for runtime values unless mutation or moving is needed. Mark non-mutating methods `const`.
+- Use trailing return types such as `auto lookup(UserId id) const -> Result`. Mark single-argument constructors and conversion operators `explicit` unless implicit conversion is part of the contract. Use `[[nodiscard]]` for important results and `noexcept` only when guaranteed.
+- Pass small trivially copyable types by value. Two registers is a guideline for scalars, iterators, `std::string_view` and `std::span`. Borrow larger read-only objects with `const T&`. Prefer `constexpr std::string_view` for literal views and `std::span<const T>` for read-only contiguous ranges.
+- Use RAII and the Rule of Zero. Avoid const and reference data members by default. Never transfer ownership through raw pointers. Prefer values or `std::unique_ptr`. Reserve `std::shared_ptr` for shared ownership. Avoid `dynamic_cast`, explicit new/delete and C-style casts. Check narrowing ranges before using `static_cast`.
+- Prefer lambdas and templates over `std::bind` and unnecessary `std::function`. Prefer standard algorithms and ranges when clearer than loops. Reserve known capacities and avoid moving named return values eligible for copy elision.
+- Minimize printing. Use `std::println` when console output is necessary and keep secrets out of diagnostics.
+- Test compile-time behavior with `static_assert` alongside runtime Catch2 tests.
+
+```cpp
+[[nodiscard]] constexpr auto square(const int value) noexcept -> int {
+    return value * value;
+}
+
+static_assert(square(4) == 16);
+static_assert(square(0) == 0);
+```
+
+### Borrowed text
+
+Prefer `const std::string_view` by value for synchronous read-only text and `std::span<const T>` for contiguous read-only ranges. Use `static constexpr` for local literal views and `inline constexpr` for header constants. Keep a string when ownership or null termination is required. A subview’s `data()` may lack a terminator. Use trailing return types for changed functions.
+
+### Coroutine safety
+
+- Drogon tasks start lazily. Pass temporary strings, containers, request handles and other retained inputs by value. A view, reference wrapper or implicit `this` still requires a live owner.
+- Never capture in a coroutine lambda. Use a named coroutine or a captureless static lambda. An ordinary callback may capture and return a task from a separate coroutine that owns its inputs.
+- Preserve transaction identity. Await the callback before commit or rollback. Keep borrowed DAOs, page buffers and setup services alive until the last dependent task finishes. Review each reference, span, view and implicit `this` against its owner’s lifetime, including cancellation and shutdown. Never let transaction borrows escape the awaited callback. Never suppress capture or lock checks.
+- Release standard locks before suspension. Use the database's coroutine-aware gate for transaction serialization. Keep blocking calls off the event loop. Restrict `sync_wait` to synchronous boundaries outside it.
+- Await each task or return it to its owner. Detached operations need an explicit completion and error path. Forward a task directly only when no local state must survive the call.
+- Worker jobs must own their inputs or borrow from an owner that outlives the job, even when the task is discarded. Destroy suspended worker tasks only on their originating event loop. Keep the loop running through worker shutdown and pending completions. Dropping a task does not cancel work already accepted by the pool.
+
 
 ## Database and Service Layers
 

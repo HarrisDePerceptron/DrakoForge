@@ -15,7 +15,7 @@ class UserService;
 
 struct CommentCursor {
     std::string created_at;
-    std::int64_t id;
+    std::int64_t id{};
 };
 
 struct SearchResults {
@@ -37,23 +37,24 @@ class SocialService {
     drogon::Task<SearchResults> search(std::string query,
                                        const UserService& users) const;
     drogon::Task<std::optional<PostView>> view(std::int64_t viewer,
-                                               std::int64_t post) const;
+                                               std::int64_t post_id) const;
     drogon::Task<std::optional<PagedResult<PostView>>>
     user_posts(std::int64_t viewer, std::int64_t author, PageQuery page,
                const UserService& users) const;
     drogon::Task<PostView> post(std::int64_t user, std::string username,
                                 std::string text) const;
     drogon::Task<std::optional<PagedResult<CommentView>>>
-    thread(std::int64_t post, PageQuery page, const UserService& users) const;
+    thread(std::int64_t post_id, PageQuery page,
+           const UserService& users) const;
     drogon::Task<std::optional<PagedResult<CommentView>>>
-    older_comments(std::int64_t post, CommentCursor before,
+    older_comments(std::int64_t post_id, CommentCursor before,
                    const UserService& users) const;
-    drogon::Task<std::optional<CommentView>> comment(std::int64_t post,
+    drogon::Task<std::optional<CommentView>> comment(std::int64_t post_id,
                                                      std::int64_t user,
                                                      std::string username,
                                                      std::string text) const;
     drogon::Task<std::optional<LikeView>>
-    like(std::int64_t post, std::int64_t user, bool liked) const;
+    like(std::int64_t post_id, std::int64_t user, bool liked) const;
 
   private:
     SocialPostDao posts_;

@@ -24,7 +24,7 @@ using namespace APP_NAMESPACE;
 
 struct Widgets {
     struct Response {
-        std::int64_t id;
+        std::int64_t id{};
         std::string name;
         std::string group;
         std::optional<std::string> note;
@@ -342,8 +342,10 @@ class FixtureServer {
                 return nullptr;
             };
         };
-        const auto require_label = [](const drogon::HttpRequestPtr& request)
+        const auto require_label = [](drogon::HttpRequestPtr request)
             -> drogon::Task<drogon::HttpResponsePtr> {
+            co_await drogon::queueInLoopCoro(
+                trantor::EventLoop::getEventLoopOfCurrentThread(), [] {});
             if (!request->attributes()->get<bool>("fixture.middleware"))
                 throw std::logic_error("Callable middleware ran out of order");
             if (request->getRoutingParameters().at(1) == "blocked")
@@ -412,33 +414,62 @@ FixtureClient FixtureClient::member() {
     return FixtureClient("", tokens.issue("fixture-member"));
 }
 
-drogon::HttpResponsePtr FixtureClient::get(const std::string& path) const {
+auto FixtureClient::get_async(std::string path) const
+    -> std::future<drogon::HttpResponsePtr> {
+    auto done = std::make_shared<std::promise<drogon::HttpResponsePtr>>();
+    auto future = done->get_future();
+    const auto request = drogon::HttpRequest::newHttpRequest();
+    request->setPath(prefix_ + path);
+    request->setMethod(drogon::Get);
+    if (!bearer_.empty())
+        request->addHeader("Authorization", "Bearer " + bearer_);
+    if (!session_.empty())
+        request->addCookie(session_cookie_name, session_);
+    client_->sendRequest(
+        request,
+        [done](drogon::ReqResult result,
+               const drogon::HttpResponsePtr& response) {
+            if (result == drogon::ReqResult::Ok)
+                done->set_value(response);
+            else
+                done->set_exception(std::make_exception_ptr(
+                    std::runtime_error("Fixture GET failed")));
+        },
+        2.0);
+    return future;
+}
+
+auto FixtureClient::get(const std::string_view path) const
+    -> drogon::HttpResponsePtr {
     return this->send(drogon::Get, path);
 }
 
-drogon::HttpResponsePtr FixtureClient::post(const std::string& path,
-                                            const std::string& body,
-                                            double timeout_seconds) const {
+auto FixtureClient::post(const std::string_view path,
+                         const std::string_view body,
+                         double timeout_seconds) const
+    -> drogon::HttpResponsePtr {
     return this->send(drogon::Post, path, body, timeout_seconds);
 }
 
-drogon::HttpResponsePtr FixtureClient::patch(const std::string& path,
-                                             const std::string& body) const {
+auto FixtureClient::patch(const std::string_view path,
+                          const std::string_view body) const
+    -> drogon::HttpResponsePtr {
     return this->send(drogon::Patch, path, body);
 }
 
-drogon::HttpResponsePtr FixtureClient::remove(const std::string& path) const {
+auto FixtureClient::remove(const std::string_view path) const
+    -> drogon::HttpResponsePtr {
     return this->send(drogon::Delete, path);
 }
 
-drogon::HttpResponsePtr FixtureClient::send(drogon::HttpMethod method,
-                                            const std::string& path,
-                                            const std::string& body,
-                                            double timeout_seconds) const {
+auto FixtureClient::send(drogon::HttpMethod method, const std::string_view path,
+                         const std::string_view body,
+                         double timeout_seconds) const
+    -> drogon::HttpResponsePtr {
     CAPTURE(path);
     const auto request = drogon::HttpRequest::newHttpRequest();
     request->setMethod(method);
-    request->setPath(prefix_ + path);
+    request->setPath(std::string(prefix_).append(path));
     request->setPathEncode(false);
     if (!bearer_.empty())
         request->addHeader("Authorization", "Bearer " + bearer_);
@@ -446,7 +477,7 @@ drogon::HttpResponsePtr FixtureClient::send(drogon::HttpMethod method,
         request->addCookie(session_cookie_name, session_);
     if (method == drogon::Post || method == drogon::Patch) {
         request->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-        request->setBody(body);
+        request->setBody(std::string(body));
     }
     auto [result, response] = client_->sendRequest(request, timeout_seconds);
     REQUIRE(result == drogon::ReqResult::Ok);

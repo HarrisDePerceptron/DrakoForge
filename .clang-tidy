@@ -1,0 +1,16 @@
+Checks: >
+  -*,
+  clang-analyzer-core.*,
+  clang-analyzer-cplusplus.*,
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-sizeof-expression,
+  performance-for-range-copy,
+  performance-unnecessary-copy-initialization,
+  modernize-use-nullptr,
+  modernize-use-override,
+  cppcoreguidelines-avoid-capturing-lambda-coroutines,
+  cppcoreguidelines-no-suspend-with-lock,
+  cppcoreguidelines-pro-type-cstyle-cast
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(^|/)(src|tests)/'

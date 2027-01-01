@@ -374,19 +374,33 @@ TEST_CASE("Soft deletion on an existing untimed table migrates and rolls back "
     CHECK(UserDao::read_roles(*migrated) == std::vector{Role::member});
     CHECK_FALSE(migrated->deleted_at);
     CHECK_THROWS_WITH(
-        run_on_event_loop(users.transaction([&](DaoTransaction& tx)
-                                                -> drogon::Task<> {
-            CHECK(co_await users.soft_delete_by_id(tx, 1));
-            CHECK_FALSE(co_await users.find_by_id(tx, 1).collect());
-            const auto deleted =
-                co_await users.find_by_id(tx, 1).include_deleted().collect();
-            REQUIRE(deleted);
-            CHECK(deleted->deleted_at);
-            CHECK_FALSE(deleted->updated_at);
-            CHECK((co_await users.count(tx).include_deleted().collect()) == 1);
-            CHECK(co_await users.restore_by_id(tx, 1));
-            CHECK(co_await users.soft_delete_by_id(tx, 1));
-            throw std::runtime_error("rollback soft delete");
+        run_on_event_loop(users.transaction([&](DaoTransaction& tx) {
+            const auto execute =
+                [](std::reference_wrapper<const DaoTransaction> tx_arg,
+                   decltype(std::ref(
+                       users)) users_arg) static -> drogon::Task<> {
+                CHECK(co_await users_arg.get().soft_delete_by_id(tx_arg.get(),
+                                                                 1));
+                CHECK_FALSE(co_await users_arg.get()
+                                .find_by_id(tx_arg.get(), 1)
+                                .collect());
+                const auto deleted = co_await users_arg.get()
+                                         .find_by_id(tx_arg.get(), 1)
+                                         .include_deleted()
+                                         .collect();
+                REQUIRE(deleted);
+                CHECK(deleted->deleted_at);
+                CHECK_FALSE(deleted->updated_at);
+                CHECK((co_await users_arg.get()
+                           .count(tx_arg.get())
+                           .include_deleted()
+                           .collect()) == 1);
+                CHECK(co_await users_arg.get().restore_by_id(tx_arg.get(), 1));
+                CHECK(co_await users_arg.get().soft_delete_by_id(tx_arg.get(),
+                                                                 1));
+                throw std::runtime_error("rollback soft delete");
+            };
+            return execute(std::ref(tx), std::ref(users));
         })),
         "rollback soft delete");
     CHECK(drogon::sync_wait(users.find_by_id(1).collect()));

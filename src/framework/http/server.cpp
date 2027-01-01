@@ -55,8 +55,8 @@ void validate_url_prefix(std::string_view prefix) {
                              "with leading and trailing slashes");
 }
 
-fs::path resolve_directory(const fs::path& root, const std::string& value,
-                           std::string_view name) {
+auto resolve_directory(const fs::path& root, const std::string_view value,
+                       std::string_view name) -> fs::path {
     if (value.empty() || value.find('\0') != std::string::npos) {
         throw std::runtime_error(std::string(name) +
                                  " must be a directory path");
@@ -83,7 +83,8 @@ bool contains_existing_directory(const fs::path& directory, fs::path path) {
     }
 }
 
-fs::path resolve_child(const fs::path& directory, const std::string& name) {
+auto resolve_child(const fs::path& directory, const std::string_view name)
+    -> fs::path {
     const auto path = directory / name;
     if (fs::is_symlink(fs::symlink_status(path))) {
         throw std::runtime_error(
@@ -219,7 +220,7 @@ void ServerConfig::validate() const {
         if (postgres.connection_string.empty()) {
             require_positive_number(postgres.port, 65535,
                                     "server.database.postgres.port");
-            const auto valid = [](const std::string& value) {
+            const auto valid = [](const std::string_view value) {
                 return !value.empty() && !value.contains('\0');
             };
             if (!valid(postgres.host) || !valid(postgres.database) ||
@@ -284,11 +285,18 @@ int run_http_server(drogon::HttpAppFramework& server, const fs::path& root,
     {
         trantor::EventLoopThread startup_thread;
         startup_thread.run();
-        const auto initialize = [&]() -> drogon::Task<> {
-            co_await drogon::switchThreadCoro(startup_thread.getLoop());
-            co_await setup(*runtime);
+        const auto initialize =
+            [](std::reference_wrapper<trantor::EventLoopThread>
+                   startup_thread_arg,
+               decltype(std::ref(setup)) setup_arg,
+               decltype(std::ref(
+                   runtime)) runtime_arg) static -> drogon::Task<> {
+            co_await drogon::switchThreadCoro(
+                startup_thread_arg.get().getLoop());
+            co_await setup_arg.get()(*runtime_arg.get());
         };
-        drogon::sync_wait(initialize());
+        drogon::sync_wait(initialize(std::ref(startup_thread), std::ref(setup),
+                                     std::ref(runtime)));
     }
     const detail::AuthVerifierScope auth_verifier(
         {runtime, &runtime->tokens()});

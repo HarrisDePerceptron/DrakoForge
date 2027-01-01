@@ -19,8 +19,8 @@ SocialService::search(std::string query, const UserService& users) const {
 }
 
 drogon::Task<std::optional<PostView>>
-SocialService::view(std::int64_t viewer, std::int64_t post) const {
-    co_return co_await posts_.view(viewer, post);
+SocialService::view(std::int64_t viewer, std::int64_t post_id) const {
+    co_return co_await posts_.view(viewer, post_id);
 }
 
 drogon::Task<std::optional<PagedResult<PostView>>>
@@ -47,17 +47,17 @@ drogon::Task<PostView> SocialService::post(std::int64_t user,
 }
 
 drogon::Task<std::optional<PagedResult<CommentView>>>
-SocialService::thread(std::int64_t post, PageQuery page,
+SocialService::thread(std::int64_t post_id, PageQuery page,
                       const UserService& users) const {
-    if (!co_await posts_.find_by_id(post).collect())
+    if (!co_await posts_.find_by_id(post_id).collect())
         co_return std::nullopt;
-    co_return co_await comments_.thread(post, page, users.dao());
+    co_return co_await comments_.thread(post_id, page, users.dao());
 }
 
 drogon::Task<std::optional<PagedResult<CommentView>>>
-SocialService::older_comments(std::int64_t post, CommentCursor before,
+SocialService::older_comments(std::int64_t post_id, CommentCursor before,
                               const UserService& users) const {
-    if (!co_await posts_.find_by_id(post).collect())
+    if (!co_await posts_.find_by_id(post_id).collect())
         co_return std::nullopt;
     DaoDateTime before_time;
     try {
@@ -66,16 +66,16 @@ SocialService::older_comments(std::int64_t post, CommentCursor before,
         throw RequestValidationError("Use a valid UTC comment timestamp.");
     }
     co_return co_await comments_.older(
-        post, before_time, before.id,
+        post_id, before_time, before.id,
         PageQuery::numbered(1, comment_batch_size), users.dao());
 }
 
 drogon::Task<std::optional<CommentView>>
-SocialService::comment(std::int64_t post, std::int64_t user,
+SocialService::comment(std::int64_t post_id, std::int64_t user,
                        std::string username, std::string text) const {
-    if (!co_await posts_.find_by_id(post).collect())
+    if (!co_await posts_.find_by_id(post_id).collect())
         co_return std::nullopt;
-    const auto id = co_await comments_.create({{post, user, text}});
+    const auto id = co_await comments_.create({{post_id, user, text}});
     const auto row = co_await comments_.find_by_id(id).collect();
     co_return CommentView{
         id, std::move(username), std::move(text),
@@ -83,10 +83,10 @@ SocialService::comment(std::int64_t post, std::int64_t user,
 }
 
 drogon::Task<std::optional<LikeView>>
-SocialService::like(std::int64_t post, std::int64_t user, bool liked) const {
-    if (!co_await posts_.find_by_id(post).collect())
+SocialService::like(std::int64_t post_id, std::int64_t user, bool liked) const {
+    if (!co_await posts_.find_by_id(post_id).collect())
         co_return std::nullopt;
-    co_return co_await likes_.set(post, user, liked);
+    co_return co_await likes_.set(post_id, user, liked);
 }
 
 }

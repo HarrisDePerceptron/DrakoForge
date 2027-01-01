@@ -48,7 +48,7 @@ ManagedSchema managed_schema(std::vector<Migration> migrations = {}) {
 }
 
 drogon::Task<MigrationResult> prepare_managed_database(
-    DatabaseTarget target, const ManagedSchema& schema, MigrationMode mode,
+    DatabaseTarget target, ManagedSchema schema, MigrationMode mode,
     std::filesystem::path source_migrations = {},
     std::optional<std::vector<std::string>> approved = std::nullopt);
 

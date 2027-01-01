@@ -191,28 +191,31 @@ TEST_CASE("PostgreSQL DAO errors carry the original SQLSTATE", "[postgres]") {
     const auto users = drogon::sync_wait(UserDao::init(database));
     drogon::sync_wait(users.create({{"duplicate", "hash"}}));
     const auto request = drogon::HttpRequest::newHttpRequest();
-    const auto verify = [&]() -> drogon::Task<> {
+    const auto verify =
+        [](decltype(std::ref(users)) users_arg,
+           decltype(request) request_arg) static -> drogon::Task<> {
         const auto* caller = trantor::EventLoop::getEventLoopOfCurrentThread();
         try {
             UserRecord duplicate{{"duplicate", "hash"}};
-            co_await users.create(std::move(duplicate));
+            co_await users_arg.get().create(std::move(duplicate));
             FAIL("Expected a PostgreSQL unique violation");
         } catch (const drogon::orm::UniqueViolation& error) {
             CHECK(error.sqlState() == "23505");
             CHECK(trantor::EventLoop::getEventLoopOfCurrentThread() == caller);
-            CHECK(api_exception(*request, error)->statusCode() ==
+            CHECK(api_exception(*request_arg, error)->statusCode() ==
                   drogon::k409Conflict);
         }
         try {
-            co_await users.execute_sql("SELECT * FROM missing_relation");
+            co_await users_arg.get().execute_sql(
+                "SELECT * FROM missing_relation");
             FAIL("Expected an undefined PostgreSQL table error");
         } catch (const drogon::orm::SqlError& error) {
             CHECK(error.sqlState() == "42P01");
-            CHECK(api_exception(*request, error)->statusCode() ==
+            CHECK(api_exception(*request_arg, error)->statusCode() ==
                   drogon::k500InternalServerError);
         }
     };
-    run_on_event_loop(verify());
+    run_on_event_loop(verify(std::ref(users), request));
 }
 
 }

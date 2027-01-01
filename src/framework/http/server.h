@@ -79,8 +79,8 @@ struct ResolvedServerConfig {
     std::filesystem::path public_directory;
     std::filesystem::path uploads_directory;
     std::string public_url_prefix;
-    std::size_t max_upload_bytes;
-    std::size_t max_request_bytes;
+    std::size_t max_upload_bytes{};
+    std::size_t max_request_bytes{};
     std::size_t worker_threads = Workers::default_thread_count;
     std::size_t worker_queue_capacity = Workers::default_queue_capacity;
     ApiDocsConfig api_docs{};

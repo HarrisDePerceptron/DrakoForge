@@ -134,6 +134,7 @@ template <typename Arg> void add_setup_dao(SchemaBuilder& builder) {
 }
 
 template <typename Arg, typename Config>
+// Startup awaits initialization before releasing the prepared state.
 auto setup_argument(const PreparedDatabase& database, const Config& config,
                     const ServerRuntime& runtime)
     -> drogon::Task<std::conditional_t<
@@ -358,21 +359,30 @@ template <typename Config, typename Services = void> class DrakoForgeApp {
                      const Config& application) const {
         return run_http_server(
             drogon::app(), root, server,
-            [this, &root,
-             &application](ServerRuntime& runtime) -> drogon::Task<> {
-                const auto& resolved = runtime.config();
-                const auto mode = resolved.database_startup_mode;
-                auto schema = this->schema();
-                std::filesystem::path source;
-                if (schema.uses_sql() &&
-                    std::filesystem::is_regular_file(root / "xmake.lua"))
-                    source = root / "src/app/migrations";
-                auto result = co_await prepare_managed_database(
-                    resolved.database, schema, mode, std::move(source));
-                const auto services =
-                    co_await setup_(*result.database, application, runtime);
-                for (const auto& register_routes : route_modules_)
-                    register_routes(runtime, services);
+            [this, &root, &application](ServerRuntime& runtime) {
+                const auto execute =
+                    [](auto self, decltype(std::ref(root)) root_arg,
+                       decltype(std::ref(application)) application_arg,
+                       std::reference_wrapper<ServerRuntime> runtime_arg) static
+                    -> drogon::Task<> {
+                    const auto& resolved = runtime_arg.get().config();
+                    const auto mode = resolved.database_startup_mode;
+                    auto managed = self->schema();
+                    std::filesystem::path source;
+                    if (managed.uses_sql() && std::filesystem::is_regular_file(
+                                                  root_arg.get() / "xmake.lua"))
+                        source = root_arg.get() / "src/app/migrations";
+                    auto result = co_await prepare_managed_database(
+                        resolved.database, std::move(managed), mode,
+                        std::move(source));
+                    const auto services = co_await self->setup_(
+                        *result.database, application_arg.get(),
+                        runtime_arg.get());
+                    for (const auto& register_routes : self->route_modules_)
+                        register_routes(runtime_arg.get(), services);
+                };
+                return execute(this, std::ref(root), std::ref(application),
+                               std::ref(runtime));
             });
     }
 

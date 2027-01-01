@@ -25,7 +25,7 @@ struct UserFields {
 using UserRecord = DaoRecord<UserFields>;
 
 struct UserMatch {
-    std::int64_t id;
+    std::int64_t id{};
     std::string username;
 };
 

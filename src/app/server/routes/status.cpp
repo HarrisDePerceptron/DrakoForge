@@ -1,5 +1,6 @@
 #include "route.h"
 
+#include "app/routes/dto/status_dtos.h"
 #include "framework/http/json_response.h"
 
 #include <drogon/drogon.h>
@@ -10,9 +11,6 @@ namespace {
 
 using namespace drogon;
 
-struct StatusPayload {
-    bool ok;
-};
 Task<APP_NAMESPACE::Result<StatusPayload>> status() {
     co_return StatusPayload{true};
 }

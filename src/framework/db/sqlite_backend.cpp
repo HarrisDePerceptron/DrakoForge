@@ -38,7 +38,8 @@ std::optional<std::string> sqlite_default(const DatabaseColumn& field) {
 
 std::string normalize_schema_sql(std::string_view sql) {
     std::string normalized;
-    for (const unsigned char character : sql) {
+    for (const char byte : sql) {
+        const auto character = static_cast<unsigned char>(byte);
         if (character != '"' && !std::isspace(character)) {
             normalized += static_cast<char>(std::toupper(character));
         }
@@ -499,7 +500,7 @@ class SqliteBackend final : public DatabaseBackend {
     drogon::Task<> transaction(TransactionCallback work) override {
         const auto lock = co_await gate_.scoped_lock();
         const auto& connection = client();
-        co_await this->run_transaction(connection, true, work);
+        co_await this->run_transaction(connection, true, std::move(work));
     }
 
     drogon::Task<> migration_transaction(bool write, bool rebuild,
@@ -513,7 +514,8 @@ class SqliteBackend final : public DatabaseBackend {
                                             "PRAGMA foreign_keys = OFF");
                 co_await detail::execute_on(connection,
                                             "PRAGMA legacy_alter_table = ON");
-                co_await this->run_transaction(connection, true, work);
+                co_await this->run_transaction(connection, true,
+                                               std::move(work));
             } catch (...) {
                 failure = std::current_exception();
             }
@@ -535,9 +537,10 @@ class SqliteBackend final : public DatabaseBackend {
                 std::rethrow_exception(failure);
             co_return;
         }
-        co_await this->run_transaction(connection, write, work);
+        co_await this->run_transaction(connection, write, std::move(work));
     }
 
+    // The backend awaits this operation before ending the transaction.
     drogon::Task<> reconcile_table(const DaoTransaction& tx,
                                    const TableSchema& table,
                                    SchemaMode mode) override {
@@ -566,7 +569,9 @@ class SqliteBackend final : public DatabaseBackend {
                                false,
                                {},
                                false,
-                               timestamp});
+                               timestamp,
+                               {},
+                               {}});
         }
         if (std::ranges::count_if(columns, &DatabaseColumn::timestamp) == 2) {
             const SqliteSchema schema(tx.client(), std::move(table),
@@ -576,8 +581,8 @@ class SqliteBackend final : public DatabaseBackend {
     }
 
   private:
-    drogon::Task<> run_transaction(const drogon::orm::DbClientPtr& connection,
-                                   bool write, TransactionCallback& work) {
+    drogon::Task<> run_transaction(drogon::orm::DbClientPtr connection,
+                                   bool write, TransactionCallback work) {
         co_await detail::execute_on(connection,
                                     write ? "BEGIN IMMEDIATE" : "BEGIN");
 
@@ -640,10 +645,18 @@ class SqliteBackend final : public DatabaseBackend {
     drogon::Task<> initialize_table(std::string table,
                                     std::vector<DatabaseColumn> columns,
                                     CompositeUniqueness composite) override {
-        co_await transaction([&](DaoTransaction& tx) -> drogon::Task<> {
-            const SqliteSchema schema(tx.client(), std::move(table),
-                                      std::move(columns), std::move(composite));
-            co_await schema.apply();
+        co_await transaction([&](const DaoTransaction& tx) {
+            const auto execute =
+                [](std::reference_wrapper<const DaoTransaction> tx_arg,
+                   decltype(table) table_arg, decltype(columns) columns_arg,
+                   decltype(composite) composite_arg) static -> drogon::Task<> {
+                const SqliteSchema schema(
+                    tx_arg.get().client(), std::move(table_arg),
+                    std::move(columns_arg), std::move(composite_arg));
+                co_await schema.apply();
+            };
+            return execute(std::ref(tx), std::move(table), std::move(columns),
+                           std::move(composite));
         });
     }
 
