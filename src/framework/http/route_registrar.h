@@ -299,6 +299,8 @@ class RouteRegistrar {
             Output::describe(op);
             return [&]<size_t... I, size_t... P>(std::index_sequence<I...>,
                                                  std::index_sequence<P...>) {
+                using PathArguments = std::tuple<
+                    std::tuple_element_t<count + inputs + P, Arguments>...>;
                 auto input = [&]<class T>() {
                     if constexpr (!std::same_as<T, drogon::HttpRequestPtr>)
                         T::describe(op);
@@ -327,10 +329,12 @@ class RouteRegistrar {
                         detail::WirePathType<std::tuple_element_t<
                             count + inputs + P, Arguments>>... path) {
                         const auto invoke_handler =
-                            [](decltype(middleware) chain,
-                               decltype(bound) handler_fn,
-                               drogon::HttpRequestPtr req,
-                               auto... segments) static
+                            []<typename... Parsed>(
+                                std::type_identity<std::tuple<Parsed...>>,
+                                decltype(middleware) chain,
+                                decltype(bound) handler_fn,
+                                drogon::HttpRequestPtr req,
+                                auto... segments) static
                             -> detail::RouteMiddlewareTask {
                             if constexpr (has_callables)
                                 if (auto response =
@@ -341,12 +345,12 @@ class RouteRegistrar {
                                 detail::inject<
                                     std::tuple_element_t<count + I, Arguments>>(
                                     req)...,
-                                std::move(segments)...);
+                                Parsed(std::move(segments))...);
                             co_return result.render(*req);
                         };
-                        return invoke_handler(middleware, bound,
-                                              std::move(request),
-                                              std::move(path)...);
+                        return invoke_handler(
+                            std::type_identity<PathArguments>{}, middleware,
+                            bound, std::move(request), std::move(path)...);
                     });
             }(std::make_index_sequence<inputs>{},
                    std::make_index_sequence<sizeof...(Args) - count -

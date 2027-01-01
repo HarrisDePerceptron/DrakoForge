@@ -3,17 +3,38 @@
 #include "framework/auth/auth.h"
 #include "framework/http/json_response.h"
 
+#include "framework/http/api_docs.h"
 #include "framework/http/route_paths.h"
+#include <type_traits>
 
 #include <catch2/catch_test_macros.hpp>
 
 using namespace APP_NAMESPACE;
 using namespace http_test;
 
+static_assert(APP_NAMESPACE::detail::RouteKey<drogon::Get, "/api",
+                                              "/books/{1}">::match.path ==
+              "/api/books/{1}");
+static_assert(RoutePath{""}.view().empty());
+static_assert(RoutePath{"/"}.value[1] == '\0');
+
 static_assert(APP_NAMESPACE::detail::valid_route_path("/books/{1}"));
 static_assert(!APP_NAMESPACE::detail::valid_route_path("/books/{01}"));
 static_assert(!APP_NAMESPACE::detail::valid_route_path("/books/{x}"));
 static_assert(!APP_NAMESPACE::detail::valid_route_path("/books/bad path"));
+
+static_assert(!std::is_convertible_v<std::string, Path<int>>);
+
+TEST_CASE("Typed route segments parse numbers and preserve text", "[http]") {
+    const FixtureClient client("");
+    const auto data = check_reply(client.get("/fixture/typed/42/widget"), 200);
+    CHECK(data[0]["username"].asString() == "42-widget");
+}
+
+TEST_CASE("Typed routes reject invalid numeric segments", "[http]") {
+    const FixtureClient client("");
+    check_reply(client.get("/fixture/typed/invalid/widget"), 400);
+}
 
 TEST_CASE("HTTP fixture respects the bounds of borrowed paths", "[http]") {
     const FixtureClient client("");

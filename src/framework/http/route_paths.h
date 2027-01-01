@@ -15,12 +15,13 @@ template <std::size_t Size> struct RoutePath {
     char value[Size]{};
 
     // cppcheck-suppress noExplicitConstructor
-    constexpr RoutePath(const char (&path)[Size]) {
-        for (std::size_t index = 0; index < Size; ++index)
-            value[index] = path[index];
+    consteval RoutePath(const char (&path)[Size]) {
+        std::ranges::copy(path, value);
     }
 
-    constexpr std::string_view view() const { return {value, Size - 1}; }
+    [[nodiscard]] constexpr auto view() const noexcept -> std::string_view {
+        return {value, Size - 1};
+    }
 };
 
 namespace detail {

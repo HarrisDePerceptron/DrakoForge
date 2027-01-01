@@ -23,6 +23,20 @@ static_assert(SqlText{"abc"}.chars[3] == '\0');
 static_assert(!std::is_convertible_v<decltype("abc"), SqlText<4>>);
 static_assert(noexcept(std::declval<const SqlText<4>&>().view()));
 
+struct ExplicitFieldValue {
+    explicit constexpr ExplicitFieldValue(int input) : value(input) {}
+    int value;
+};
+
+static_assert(!std::is_convertible_v<int, Indexed<ExplicitFieldValue>>);
+static_assert(Indexed<ExplicitFieldValue>{42}.value.value == 42);
+static_assert(!std::is_convertible_v<int, Default<ExplicitFieldValue, 0>>);
+static_assert(Default<ExplicitFieldValue, 0>{42}.value.value == 42);
+static_assert(std::is_convertible_v<bool, Default<bool, false>>);
+static_assert(
+    std::is_convertible_v<
+        const char*, Indexed<Unique<Default<std::string, SqlText{"first"}>>>>);
+
 struct ComposedFields {
     static constexpr std::string_view table_name = "composed_records";
 

@@ -61,8 +61,8 @@ template <typename T, ColumnConstraint constraint> struct SchemaField {
     template <typename U>
         requires(!std::same_as<std::remove_cvref_t<U>, SchemaField>) &&
                 std::constructible_from<T, U>
-    // cppcheck-suppress noExplicitConstructor
-    SchemaField(U&& input) : value(std::forward<U>(input)) {}
+    explicit(!std::is_convertible_v<U, T>) constexpr SchemaField(U&& input)
+        : value(std::forward<U>(input)) {}
 };
 
 template <typename T> using Primary = SchemaField<T, ColumnConstraint::primary>;
@@ -145,8 +145,8 @@ template <typename T, auto initial> struct Default {
     template <typename U>
         requires(!std::same_as<std::remove_cvref_t<U>, Default>) &&
                 std::constructible_from<T, U>
-    // cppcheck-suppress noExplicitConstructor
-    Default(U&& input) : value(std::forward<U>(input)) {}
+    explicit(!std::is_convertible_v<U, T>) constexpr Default(U&& input)
+        : value(std::forward<U>(input)) {}
 };
 
 namespace detail {

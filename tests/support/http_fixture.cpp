@@ -163,6 +163,11 @@ bound_history(drogon::HttpRequestPtr request, int id) {
     co_return api_ok(*request, id);
 }
 
+auto typed_path(Path<int> id, Path<std::string> name)
+    -> drogon::Task<APP_NAMESPACE::Result<Identity>> {
+    co_return Identity{std::to_string(id.value) + "-" + name.value};
+}
+
 using StaticGroup =
     decltype(std::declval<ServerRuntime&>().routes<"/widgets/">());
 using UnprefixedGroup = decltype(std::declval<ServerRuntime&>().routes());
@@ -373,6 +378,9 @@ class FixtureServer {
             .post<"/{1}">(bound_history)
             .build();
 
+        runtime_->routes<"/fixture/typed">()
+            .get<"/{1}/{2}">(typed_path)
+            .build();
         auto separate = runtime_->routes<"/fixture/separate">();
         separate.get<"/{1}">(bound_history).build();
         bool clash_rejected = false;

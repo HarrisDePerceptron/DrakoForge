@@ -108,6 +108,7 @@ in bytes with `Body<Message, 4096>`. The default is 8192.
 Place bound dependencies first, then any request pointer and typed inputs,
 then positional path arguments. Use `Query<T>` for a struct of query fields,
 `std::optional` for optional fields, and `Path<T>` for a parsed path value.
+The router constructs `Path<T>` explicitly from each matching URL segment. Use direct initialization such as `Path<int>{"42"}` when constructing one yourself.
 Read each wrapper through `.value`. A handler can return a prepared Drogon
 response for errors, cookies or custom headers. Use `Result<void>` for an
 empty data array and `Result<PagedResult<T>>` for numbered lists.

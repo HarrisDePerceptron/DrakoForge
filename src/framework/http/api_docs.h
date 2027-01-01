@@ -185,9 +185,8 @@ template <class T> struct Query {
     }
 };
 template <class T> struct Path {
-    T value;
-    // cppcheck-suppress noExplicitConstructor
-    Path(std::string text) {
+    T value{};
+    explicit Path(std::string text) {
         if constexpr (std::same_as<T, std::string>)
             value = std::move(text);
         else if (glz::read_json(value, text))
