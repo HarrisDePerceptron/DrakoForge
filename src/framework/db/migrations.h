@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string_view>
 
 namespace APP_NAMESPACE {
 
@@ -16,8 +17,9 @@ class MigrationContext {
     execute(std::string sql, std::vector<detail::QueryValue> values = {}) const;
     drogon::Task<> ensure_nullable_column(std::string table, std::string column,
                                           ColumnType type) const;
-    drogon::Task<> rename_column(std::string table, std::string from,
-                                 std::string to) const;
+    // Validate identifiers now and execute the owned SQL when awaited.
+    auto rename_column(std::string_view table, std::string_view from,
+                       std::string_view to) const -> drogon::Task<>;
     drogon::Task<> set_not_null(std::string table, std::string column) const;
     // SQLite replacement definitions are the contents of CREATE TABLE (...).
     // Each destination column gets its value from the corresponding SELECT

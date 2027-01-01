@@ -91,7 +91,7 @@ before_build(function (target)
     if not tidy and not check then return end
     if not request and not is_mode("debug") and not target:name():endswith("_tests") then return end
 
-    local inputs = {"xmake.lua", "xmake-hardening.lua", ".clang-tidy", ".cppcheck-suppressions"}
+    local inputs = {"xmake.lua", "xmake-hardening.lua", ".clang-tidy"}
     local versions = {}
     for _, tool in pairs({tidy = tidy, check = check}) do
         table.insert(versions, tool .. os.iorunv(tool, {"--version"}))
@@ -130,7 +130,7 @@ before_build(function (target)
             end
             if check then
                 local args = {"--project=" .. db, "--enable=warning,style,performance,portability",
-                    "--inline-suppr", "--error-exitcode=1", "--suppressions-list=.cppcheck-suppressions"}
+                    "--inline-suppr", "--error-exitcode=1"}
                 if unit:name():endswith("_tests") then
                     -- Model Catch2 registration as functions while checking test bodies.
                     table.insert(args, "-DTEST_CASE(...)=void test_case_ ## __LINE__ ()")

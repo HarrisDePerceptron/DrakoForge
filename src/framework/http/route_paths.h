@@ -14,6 +14,7 @@ namespace APP_NAMESPACE {
 template <std::size_t Size> struct RoutePath {
     char value[Size]{};
 
+    // cppcheck-suppress noExplicitConstructor
     constexpr RoutePath(const char (&path)[Size]) {
         for (std::size_t index = 0; index < Size; ++index)
             value[index] = path[index];

@@ -72,17 +72,15 @@ constexpr bool accepts_aggregate_fields(std::index_sequence<Index...>) {
 template <typename Aggregate, std::size_t Count = 0, bool Matched = false>
 consteval std::size_t aggregate_field_count() {
     // Required fields can make every partial initializer ill-formed.
-    if constexpr (accepts_aggregate_fields<Aggregate>(
-                      std::make_index_sequence<Count>{})) {
-        static_assert(Count <= 128, "Aggregate exceeds Glaze's field limit");
-        if constexpr (Count <= 128)
-            return aggregate_field_count<Aggregate, Count + 1, true>();
-    } else if constexpr (Matched) {
-        return Count - 1;
+    static constexpr bool accepts =
+        accepts_aggregate_fields<Aggregate>(std::make_index_sequence<Count>{});
+    static_assert(Count <= 128 || !accepts,
+                  "Aggregate exceeds Glaze's field limit");
+    static_assert(Count <= 128 || Matched, "Cannot reflect aggregate fields");
+    if constexpr (Count <= 128 && (accepts || !Matched)) {
+        return aggregate_field_count<Aggregate, Count + 1, accepts>();
     } else {
-        static_assert(Count <= 128, "Cannot reflect aggregate fields");
-        if constexpr (Count <= 128)
-            return aggregate_field_count<Aggregate, Count + 1>();
+        return Count - 1;
     }
 }
 

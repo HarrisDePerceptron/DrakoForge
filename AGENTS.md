@@ -108,6 +108,10 @@ auto posts = co_await post_dao.find()
     .collect();
 ```
 
+### Cppcheck exceptions
+
+Fix the cause first. Preserve coroutine ownership and intentional API conversions. For a verified false positive or design exception, place a single diagnostic-specific `// cppcheck-suppress` comment immediately before the affected line. Restrict paired begin/end comments to related parameters of one declaration. Avoid wildcard and file-wide suppressions. Check for unmatched exceptions after formatting or tool upgrades and remove obsolete ones.
+
 ## Testing
 
 - Use native Xmake builds and tests for local verification. Run Docker builds or Docker development tests only when the task requires validating container-specific behavior or the user explicitly requests them.

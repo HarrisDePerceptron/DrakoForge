@@ -107,10 +107,11 @@ drogon::Task<> store_file(const DaoTransaction& tx, std::string id,
                        bytes.size());
         hex.pop_back();
         co_await execute_on(tx.client(), insert + "($1,$2,$3,decode($4,'hex'))",
-                            id, name, migration_checksum(bytes), hex);
+                            std::move(id), std::move(name),
+                            migration_checksum(bytes), std::move(hex));
     } else {
-        co_await execute_on(tx.client(), insert + "(?,?,?,?)", id, name,
-                            migration_checksum(bytes),
+        co_await execute_on(tx.client(), insert + "(?,?,?,?)", std::move(id),
+                            std::move(name), migration_checksum(bytes),
                             std::vector<char>(bytes.begin(), bytes.end()));
     }
 }
@@ -188,9 +189,10 @@ drogon::Task<Snapshot> snapshot(DatabaseTarget target,
         if (!fs::is_regular_file(target.sqlite_path))
             throw std::runtime_error(
                 "Recovery requires an existing SQLite database");
-        db = co_await open_sqlite_database(target.sqlite_path);
+        db = co_await open_sqlite_database(std::move(target.sqlite_path));
     } else
-        db = co_await open_postgres_database(target.postgres_connection);
+        db = co_await open_postgres_database(
+            std::move(target.postgres_connection));
     Snapshot result;
     co_await db->migration_transaction(
         !trusted.empty(), false, [&](const DaoTransaction& tx) {

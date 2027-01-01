@@ -72,23 +72,22 @@ prepare_managed_database(DatabaseTarget target, ManagedSchema schema,
                       return make_table(database);
                   }) |
                   std::ranges::to<std::vector<TableSchema>>();
-    if (!schema.uses_sql()) {
-        co_return co_await prepare_database(
-            std::move(database), std::move(tables), schema.migrations, mode);
+    if (schema.uses_sql()) {
+        auto batch = generate ? (co_await generate_local_sql_migrations(
+                                    source_migrations, schema.files, tables,
+                                    postgres, database))
+                              : load_sql_migrations(schema.files, postgres);
+        if (mode == MigrationMode::adopt) {
+            co_await reconcile_local_sql_history(batch, tables);
+            mode = MigrationMode::apply;
+        }
+        batch.policy.approved = std::move(approved);
+        co_return co_await prepare_database(std::move(database),
+                                            std::move(tables), batch.migrations,
+                                            mode, std::move(batch.policy));
     }
-    auto batch =
-        generate
-            ? (co_await generate_local_sql_migrations(
-                  source_migrations, schema.files, tables, postgres, database))
-            : load_sql_migrations(schema.files, postgres);
-    if (mode == MigrationMode::adopt) {
-        co_await reconcile_local_sql_history(batch, tables);
-        mode = MigrationMode::apply;
-    }
-    batch.policy.approved = std::move(approved);
     co_return co_await prepare_database(std::move(database), std::move(tables),
-                                        batch.migrations, mode,
-                                        std::move(batch.policy));
+                                        schema.migrations, mode);
 }
 
 int run_migration_command(DatabaseTarget target, const ManagedSchema& schema,

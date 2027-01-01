@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
+#include <utility>
 
 namespace APP_NAMESPACE {
 namespace {
@@ -15,6 +16,11 @@ std::string identifier(std::string_view name) {
     if (name.empty() || name.find('\0') != std::string_view::npos)
         throw std::invalid_argument("invalid migration identifier");
     return quote_identifier(name);
+}
+
+auto execute_statement(drogon::orm::DbClientPtr client, std::string sql)
+    -> drogon::Task<> {
+    co_await execute_on(std::move(client), std::move(sql));
 }
 
 // Find a delimiter outside SQLite strings, identifiers and nested expressions.
@@ -144,15 +150,18 @@ drogon::Task<> MigrationContext::ensure_nullable_column(std::string table,
             detail::scalar_check(type, identifier(column), postgres));
 }
 
-drogon::Task<> MigrationContext::rename_column(std::string table,
-                                               std::string from,
-                                               std::string to) const {
-    co_await execute_on(tx_.client(), "ALTER TABLE " + this->qualified(table) +
-                                          " RENAME COLUMN " + identifier(from) +
-                                          " TO " + identifier(to));
+auto MigrationContext::rename_column(const std::string_view table,
+                                     const std::string_view from,
+                                     const std::string_view to) const
+    -> drogon::Task<> {
+    return execute_statement(tx_.client(),
+                             "ALTER TABLE " + this->qualified(table) +
+                                 " RENAME COLUMN " + identifier(from) + " TO " +
+                                 identifier(to));
 }
 
 drogon::Task<> MigrationContext::set_not_null(std::string table,
+                                              // cppcheck-suppress passedByValue
                                               std::string column) const {
     if (this->driver() == drogon::orm::ClientType::PostgreSQL) {
         co_await execute_on(tx_.client(),
@@ -182,6 +191,7 @@ drogon::Task<> MigrationContext::rebuild_sqlite_table(
 }
 
 drogon::Task<> MigrationContext::copy_sqlite_table(
+    // cppcheck-suppress passedByValue
     std::string table, std::string definitions,
     std::vector<std::pair<std::string, std::string>> projection) const {
     if (!rebuild_)

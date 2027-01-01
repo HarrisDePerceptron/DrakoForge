@@ -4,6 +4,7 @@
 
 #include <magic_enum/magic_enum.hpp>
 
+#include <algorithm>
 #include <concepts>
 #include <cstdint>
 #include <limits>
@@ -60,6 +61,7 @@ template <typename T, ColumnConstraint constraint> struct SchemaField {
     template <typename U>
         requires(!std::same_as<std::remove_cvref_t<U>, SchemaField>) &&
                 std::constructible_from<T, U>
+    // cppcheck-suppress noExplicitConstructor
     SchemaField(U&& input) : value(std::forward<U>(input)) {}
 };
 
@@ -67,15 +69,16 @@ template <typename T> using Primary = SchemaField<T, ColumnConstraint::primary>;
 template <typename T> using Unique = SchemaField<T, ColumnConstraint::unique>;
 template <typename T> using Indexed = SchemaField<T, ColumnConstraint::indexed>;
 
-template <std::size_t size> struct SqlText {
-    char chars[size]{};
+template <std::size_t Size> struct SqlText {
+    char chars[Size]{};
 
-    constexpr SqlText(const char (&text)[size]) {
-        for (std::size_t i = 0; i < size; ++i)
-            chars[i] = text[i];
+    explicit consteval SqlText(const char (&text)[Size]) {
+        std::ranges::copy(text, chars);
     }
 
-    constexpr std::string_view view() const { return {chars, size - 1}; }
+    [[nodiscard]] constexpr auto view() const noexcept -> std::string_view {
+        return {chars, Size - 1};
+    }
 };
 
 namespace detail {
@@ -142,6 +145,7 @@ template <typename T, auto initial> struct Default {
     template <typename U>
         requires(!std::same_as<std::remove_cvref_t<U>, Default>) &&
                 std::constructible_from<T, U>
+    // cppcheck-suppress noExplicitConstructor
     Default(U&& input) : value(std::forward<U>(input)) {}
 };
 

@@ -141,6 +141,36 @@ TEST_CASE("Managed renames preserve values and work when an additive release "
     CHECK_THROWS(prepare<OriginalFields>(database));
 }
 
+TEST_CASE(
+    "Column renames validate immediately and own identifiers until awaited",
+    "[migrations]") {
+    const auto database = open_fixture_database();
+    prepare<OptionalFields>(database);
+    const std::array migrations{
+        Migration{
+            .id = "001_deferred_rename",
+            .apply = [](MigrationContext& db) -> drogon::Task<> {
+                try {
+                    static_cast<void>(
+                        db.rename_column("migration_posts", "", "excerpt"));
+                    throw std::logic_error("Accepted an empty column name");
+                } catch (const std::invalid_argument&) {
+                }
+                std::string source = "summary";
+                auto rename = db.rename_column(
+                    std::string{"migration_posts"}, source,
+                    std::string_view{"excerpt_extra"}.substr(0, 7));
+                source[0] = 'x';
+                co_await db.execute("SELECT summary FROM migration_posts");
+                co_await rename;
+            },
+            .checksum = {}},
+    };
+    REQUIRE(prepare<RenamedFields>(database, migrations).database);
+    CHECK_NOTHROW(
+        database->client()->execSqlSync("SELECT excerpt FROM migration_posts"));
+}
+
 TEST_CASE("Fresh databases record historical upgrades as covered",
           "[migrations]") {
     const auto database = open_fixture_database();

@@ -186,6 +186,7 @@ template <class T> struct Query {
 };
 template <class T> struct Path {
     T value;
+    // cppcheck-suppress noExplicitConstructor
     Path(std::string text) {
         if constexpr (std::same_as<T, std::string>)
             value = std::move(text);
@@ -209,6 +210,7 @@ struct UploadedFile {
 };
 struct FileResult {
     drogon::HttpResponsePtr response;
+    // cppcheck-suppress noExplicitConstructor
     FileResult(drogon::HttpResponsePtr value) : response(std::move(value)) {}
     static void describe(detail::Operation& op) { op.download = true; }
     auto render(const drogon::HttpRequest&) { return response; }
@@ -216,7 +218,9 @@ struct FileResult {
 template <class T, int Status = 200> struct Result {
     using Value = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
     std::variant<Value, drogon::HttpResponsePtr> data;
+    // cppcheck-suppress noExplicitConstructor
     Result(Value value = {}) : data(std::move(value)) {}
+    // cppcheck-suppress noExplicitConstructor
     Result(drogon::HttpResponsePtr response) : data(std::move(response)) {}
     static void describe(detail::Operation& op) {
         op.status = Status;

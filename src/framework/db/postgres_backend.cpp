@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <coroutine>
 #include <locale>
 #include <set>
 #include <sstream>
@@ -835,9 +836,10 @@ open_postgres_database(std::string connection_info) {
 namespace APP_NAMESPACE {
 
 drogon::Task<DatabaseBackendPtr> open_postgres_database(std::string) {
+    co_await std::suspend_never{}; // Keep failure lazy like the enabled
+                                   // backend.
     throw std::runtime_error("PostgreSQL support is disabled. Reconfigure with "
                              "xmake f --postgresql=y");
-    co_return nullptr;
 }
 
 }

@@ -106,7 +106,7 @@ COPY --from=dependencies /work/xmake-requires.lock /
 FROM dependencies AS build
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /work/node_modules ./node_modules
-COPY package.json package-lock.json .clang-format .clang-tidy .cppcheck-suppressions ./
+COPY package.json package-lock.json .clang-format .clang-tidy ./
 COPY docs ./docs
 COPY scripts/build_docs.mjs ./scripts/build_docs.mjs
 COPY src ./src

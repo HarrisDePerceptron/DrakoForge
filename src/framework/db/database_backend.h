@@ -192,6 +192,7 @@ void bind_argument(drogon::orm::internal::SqlBinder& binder,
 
 template <typename... Args>
 drogon::Task<drogon::orm::Result> execute_on(drogon::orm::DbClientPtr client,
+                                             // cppcheck-suppress passedByValue
                                              std::string sql, Args... args) {
     auto binder = *client << sql;
     (bind_argument(binder, client->type(), args), ...);
@@ -200,8 +201,10 @@ drogon::Task<drogon::orm::Result> execute_on(drogon::orm::DbClientPtr client,
 }
 
 inline drogon::Task<drogon::orm::Result>
+// cppcheck-suppress-begin passedByValue
 execute_bound_on(drogon::orm::DbClientPtr client, std::string sql,
                  std::vector<QueryValue> values) {
+    // cppcheck-suppress-end passedByValue
     auto binder = *client << sql;
     for (const auto& value : values) {
         std::visit(

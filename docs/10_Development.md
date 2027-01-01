@@ -34,6 +34,10 @@ static_assert(square(4) == 16);
 static_assert(square(0) == 0);
 ```
 
+### Cppcheck exceptions
+
+Fix the cause first. Preserve coroutine ownership and intentional API conversions. For a verified false positive or design exception, place a single diagnostic-specific `// cppcheck-suppress` comment immediately before the affected line. Restrict paired begin/end comments to related parameters of one declaration. Avoid wildcard and file-wide suppressions. Check for unmatched exceptions after formatting or tool upgrades and remove obsolete ones.
+
 ### Building containers
 
 Prefer `range | std::views::transform(mapper) | std::ranges::to<Container>()` to build a fresh container from a pure projection. Use `const auto` unless the result must be mutated or moved. Keep eager algorithms for in-place changes, consuming mappers and callbacks with side effects. Materialize borrowed views before their owners expire, including across coroutine suspension.

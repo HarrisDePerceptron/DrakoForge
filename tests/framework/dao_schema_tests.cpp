@@ -11,9 +11,17 @@
 #include <future>
 #include <latch>
 #include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace APP_NAMESPACE::test_support {
+
+static_assert(SqlText{""}.view().empty());
+static_assert(SqlText{"O'Brien"}.view() == "O'Brien");
+static_assert(SqlText{"abc"}.chars[3] == '\0');
+static_assert(!std::is_convertible_v<decltype("abc"), SqlText<4>>);
+static_assert(noexcept(std::declval<const SqlText<4>&>().view()));
 
 struct ComposedFields {
     static constexpr std::string_view table_name = "composed_records";
