@@ -147,7 +147,13 @@ Use a disposable PostgreSQL 17 database to match CI. Set
 `TEST_POSTGRES_CONNECTION` when running `xmake run app_tests` to exercise the
 shared DAO and CRUD cases against PostgreSQL. The test runner creates isolated
 schemas in that database. Set `TEST_POSTGRES_CONNECTION` when running
-`xmake run app_e2e_tests` against a separate empty database or schema. Drop the
+`xmake run app_e2e_tests` against a separate disposable database. Use a libpq keyword/value
+connection string and a role with permission to create schemas. The E2E fixture
+creates a private schema and generates the PostgreSQL baseline from the app
+DAOs in a temporary checkout. Server startup reopens that schema using the
+generated files. Teardown drops the fixture schema and removes the checkout.
+SQLite E2E tests use the committed SQLite migrations. Production PostgreSQL
+deployments still need their own reviewed migration history. Drop the
 disposable databases after testing. The container test stage runs both
 backends. For the restricted-role regression test, use a disposable
 PostgreSQL test user with `CREATEROLE`.

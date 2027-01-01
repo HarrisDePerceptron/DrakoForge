@@ -98,3 +98,39 @@ TEST_CASE("PostgreSQL timestamps normalize offsets and fractional seconds",
     CHECK_THROWS(detail::read_dao_date_time("2026-01-01 00:00:00+05:60"));
 }
 }
+
+TEST_CASE("SQLite preserves signed narrow parameters and NULL across writes",
+          "[dao][scalars]") {
+    static_assert(std::same_as<decltype(detail::sqlite_argument(std::int8_t{})),
+                               std::int64_t>);
+    static_assert(std::same_as<decltype(detail::sqlite_argument(
+                                   std::optional<std::int16_t>{})),
+                               std::optional<std::int64_t>>);
+    auto db = test_support::open_test_database(":memory:");
+    auto dao = drogon::sync_wait(ScalarDao::init(db));
+    ScalarRecord record{};
+    for (int number : {-128, -1, 0, 127}) {
+        CAPTURE(number);
+        record.tiny = static_cast<std::int8_t>(number);
+        record.small_value = number < 0 ? -32768 : 32767;
+        auto id = drogon::sync_wait(dao.create(record));
+        auto row = drogon::sync_wait(dao.find_by_id(id).collect());
+        REQUIRE(row);
+        CHECK(row->tiny == record.tiny);
+        CHECK(row->small_value == record.small_value);
+        CHECK(drogon::sync_wait(dao.count()
+                                    .where<&ScalarRecord::tiny>(record.tiny)
+                                    .collect()) == 1);
+    }
+    CHECK(drogon::sync_wait(dao.update_by_id(4)
+                                .set<&ScalarRecord::tiny>(std::int8_t{-128})
+                                .execute()));
+    CHECK(drogon::sync_wait(
+              dao.count().where<&ScalarRecord::tiny>(-128).collect()) == 2);
+    auto result = drogon::sync_wait(detail::execute_on(
+        db->client(), "SELECT ?, ?, ?", std::optional<std::int8_t>{-1},
+        std::optional<std::int16_t>{-32768}, std::optional<std::int8_t>{}));
+    CHECK(result[0][0].as<int>() == -1);
+    CHECK(result[0][1].as<int>() == -32768);
+    CHECK(result[0][2].isNull());
+}
