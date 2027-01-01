@@ -6,7 +6,7 @@
 #include <drogon/drogon.h>
 
 #include <algorithm>
-#include <iterator>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,21 +24,18 @@ HttpResponsePtr render_chapter(const std::string& asset_prefix,
     const auto& chapter = chapters[number - 1];
     using Links = std::vector<std::pair<std::string, std::string_view>>;
 
-    Links navigation;
-    navigation.reserve(std::size(chapters));
-    std::ranges::transform(
-        chapters, std::back_inserter(navigation), [](const auto& entry) {
-            return Links::value_type{"/docs/" + std::string(entry.slug),
-                                     entry.title};
-        });
+    auto navigation = chapters | std::views::transform([](const auto& entry) {
+                          return Links::value_type{
+                              "/docs/" + std::string(entry.slug), entry.title};
+                      }) |
+                      std::ranges::to<Links>();
 
-    Links outline;
-    outline.reserve(std::size(chapter.outline));
-    std::ranges::transform(
-        chapter.outline, std::back_inserter(outline), [](const auto& heading) {
-            return Links::value_type{"#" + std::string(heading.id),
-                                     heading.label};
-        });
+    auto outline = chapter.outline |
+                   std::views::transform([](const auto& heading) {
+                       return Links::value_type{"#" + std::string(heading.id),
+                                                heading.label};
+                   }) |
+                   std::ranges::to<Links>();
 
     HttpViewData data;
     data.insert("public_url_prefix", HttpViewData::htmlTranslate(asset_prefix));

@@ -34,6 +34,10 @@ static_assert(square(4) == 16);
 static_assert(square(0) == 0);
 ```
 
+### Building containers
+
+Prefer `range | std::views::transform(mapper) | std::ranges::to<Container>()` to build a fresh container from a pure projection. Use `const auto` unless the result must be mutated or moved. Keep eager algorithms for in-place changes, consuming mappers and callbacks with side effects. Materialize borrowed views before their owners expire, including across coroutine suspension.
+
 ### Borrowed text
 
 Prefer `const std::string_view` by value for synchronous read-only text and `std::span<const T>` for contiguous read-only ranges. Use `static constexpr` for local literal views and `inline constexpr` for header constants. Keep a string when ownership or null termination is required. A subview’s `data()` may lack a terminator. Use trailing return types for changed functions.

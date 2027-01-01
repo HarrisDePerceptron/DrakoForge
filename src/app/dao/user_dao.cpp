@@ -3,7 +3,7 @@
 #include <glaze/glaze.hpp>
 
 #include <algorithm>
-#include <iterator>
+#include <ranges>
 
 namespace APP_NAMESPACE {
 
@@ -77,11 +77,10 @@ std::vector<Role> UserDao::read_roles(const UserRecord& user) {
 
 drogon::Task<bool> UserDao::set_roles(UserRecord::Id user,
                                       std::vector<Role> roles) const& {
-    std::vector<std::string_view> names;
-    names.reserve(roles.size());
-    std::ranges::transform(
-        roles, std::back_inserter(names),
-        [](const auto role) { return detail::enum_label(role); });
+    auto names = roles | std::views::transform([](const auto role) {
+                     return detail::enum_label(role);
+                 }) |
+                 std::ranges::to<std::vector<std::string_view>>();
     std::ranges::sort(names);
     const auto duplicates = std::ranges::unique(names);
     names.erase(duplicates.begin(), duplicates.end());

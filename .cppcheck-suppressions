@@ -23,7 +23,7 @@ missingReturn:src/framework/http/drakoforge_app.h:85
 // The unreachable co_return makes the disabled backend a coroutine.
 unreachableCode:src/framework/db/postgres_backend.cpp:840
 // The branch moving tables and database ends with co_return.
-accessMoved:src/framework/db/database_setup.cpp:83
+accessMoved:src/framework/db/database_setup.cpp:82
 // Lazy migration tasks own identifiers and the connection target.
 passedByValue:src/framework/db/migration_files.cpp:97
 passedByValue:src/framework/db/migration_files.cpp:184

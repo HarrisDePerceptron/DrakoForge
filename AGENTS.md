@@ -59,6 +59,7 @@ Prefer values for direct ownership and references for required borrows. Use `std
 - Pass small trivially copyable types by value. Two registers is a guideline for scalars, iterators, `std::string_view` and `std::span`. Borrow larger read-only objects with `const T&`. Prefer `constexpr std::string_view` for literal views and `std::span<const T>` for read-only contiguous ranges.
 - Use RAII and the Rule of Zero. Avoid const and reference data members by default. Never transfer ownership through raw pointers. Prefer values or `std::unique_ptr`. Reserve `std::shared_ptr` for shared ownership. Avoid `dynamic_cast`, explicit new/delete and C-style casts. Check narrowing ranges before using `static_cast`.
 - Prefer lambdas and templates over `std::bind` and unnecessary `std::function`. Prefer standard algorithms and ranges when clearer than loops. Reserve known capacities and avoid moving named return values eligible for copy elision.
+- Prefer `range | std::views::transform(mapper) | std::ranges::to<Container>()` to build a fresh container from a pure projection. Use `const auto` unless the result must be mutated or moved. Keep eager algorithms for in-place changes, consuming mappers and callbacks with side effects. Materialize borrowed views before their owners expire, including across coroutine suspension.
 - Minimize printing. Use `std::println` when console output is necessary and keep secrets out of diagnostics.
 - Test compile-time behavior with `static_assert` alongside runtime Catch2 tests.
 

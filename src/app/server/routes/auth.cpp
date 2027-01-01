@@ -7,8 +7,7 @@
 
 #include <drogon/drogon.h>
 
-#include <algorithm>
-#include <iterator>
+#include <ranges>
 #include <functional>
 #include <string>
 #include <utility>
@@ -72,11 +71,9 @@ login(std::shared_ptr<const UserService> users, const Tokens& tokens,
                             "Invalid username or password.");
     }
 
-    std::vector<std::string> names;
-    names.reserve(roles->size());
-    std::ranges::transform(
-        *roles, std::back_inserter(names),
-        [](const auto role) { return std::string(role_name(role)); });
+    const auto names = *roles | std::views::transform([](const auto role) {
+        return std::string(role_name(role));
+    }) | std::ranges::to<std::vector<std::string>>();
     const auto token = tokens.issue(credentials.username, names);
     const auto lifetime = tokens.lifetime().count();
     auto response = api_ok(*request, LoginResult{token, "Bearer", lifetime});

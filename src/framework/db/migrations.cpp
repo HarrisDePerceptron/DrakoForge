@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <format>
-#include <iterator>
+#include <ranges>
 #include <map>
 #include <stdexcept>
 #include <sodium.h>
@@ -29,10 +29,10 @@ void append(std::string& output, std::string_view value) {
 std::string describe(const TableSchema& table) {
     std::string result;
     append(result, table.name);
-    std::vector<const DatabaseColumn*> columns;
-    columns.reserve(table.columns.size());
-    std::ranges::transform(table.columns, std::back_inserter(columns),
-                           [](const auto& column) { return &column; });
+    auto columns =
+        table.columns |
+        std::views::transform([](const auto& column) { return &column; }) |
+        std::ranges::to<std::vector<const DatabaseColumn*>>();
     std::ranges::sort(columns, {}, &DatabaseColumn::name);
     for (const auto* column : columns) {
         append(result, column->name);

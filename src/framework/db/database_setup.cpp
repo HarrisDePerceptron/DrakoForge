@@ -1,7 +1,6 @@
 #include "database_setup.h"
 
-#include <algorithm>
-#include <iterator>
+#include <ranges>
 #include <iostream>
 #include <print>
 #include <unistd.h>
@@ -68,11 +67,11 @@ prepare_managed_database(DatabaseTarget target, ManagedSchema schema,
             ? open_sqlite_database(std::move(target.sqlite_path))
             : open_postgres_database(std::move(target.postgres_connection)));
 
-    std::vector<TableSchema> tables;
-    tables.reserve(schema.tables.size());
-    std::ranges::transform(
-        schema.tables, std::back_inserter(tables),
-        [&](const auto& make_table) { return make_table(database); });
+    auto tables = schema.tables |
+                  std::views::transform([&database](const auto make_table) {
+                      return make_table(database);
+                  }) |
+                  std::ranges::to<std::vector<TableSchema>>();
     if (!schema.uses_sql()) {
         co_return co_await prepare_database(
             std::move(database), std::move(tables), schema.migrations, mode);
